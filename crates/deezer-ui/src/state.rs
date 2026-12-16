@@ -22,7 +22,7 @@ use deezer_core::models::{
 };
 use deezer_core::queue::{PlayQueue, RepeatMode};
 use deezer_core::tagger::{RetagFields, refresh_tags_merge, read_isrc};
-use gpui::{Context, Render, Window};
+use gpui::{AppContext, Context, Entity, Render, Window};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::mpsc;
 
@@ -205,6 +205,25 @@ pub struct MediaSyncSnapshot {
     pub shuffle: bool,
 }
 
+/// Lightweight reactive playback clock observed by `PlayerBarView` so 200 ms
+/// position ticks do not trigger full-window `RootView` re-renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaybackClock {
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub playback_state: PlaybackState,
+}
+
+impl Default for PlaybackClock {
+    fn default() -> Self {
+        Self {
+            position_ms: 0,
+            duration_ms: 0,
+            playback_state: PlaybackState::Stopped,
+        }
+    }
+}
+
 /// Pure, synchronously testable application state model.
 pub struct AppModel {
     pub nav: NavHistory,
@@ -240,9 +259,9 @@ pub struct AppModel {
     pub recently_played: Vec<Track>,
     pub favorites: Arc<Vec<Track>>,
     pub favorite_ids: HashSet<String>,
-    pub user_playlists: Vec<Playlist>,
-    pub saved_albums: Vec<Album>,
-    pub saved_artists: Vec<ArtistInfo>,
+    pub user_playlists: Arc<Vec<Playlist>>,
+    pub saved_albums: Arc<Vec<Album>>,
+    pub saved_artists: Arc<Vec<ArtistInfo>>,
     pub podcasts: Vec<Podcast>,
 
     pub search_query: String,
@@ -315,9 +334,9 @@ impl AppModel {
             recently_played: Vec::new(),
             favorites: Arc::new(Vec::new()),
             favorite_ids: HashSet::new(),
-            user_playlists: Vec::new(),
-            saved_albums: Vec::new(),
-            saved_artists: Vec::new(),
+            user_playlists: Arc::new(Vec::new()),
+            saved_albums: Arc::new(Vec::new()),
+            saved_artists: Arc::new(Vec::new()),
             podcasts: Vec::new(),
             search_query: String::new(),
             recent_searches: Vec::new(),
@@ -428,7 +447,7 @@ impl AppModel {
             }
         }
         if !albums.is_empty() {
-            self.saved_albums = albums;
+            self.saved_albums = Arc::new(albums);
         }
         self.favorites = Arc::new(tracks);
     }
@@ -651,6 +670,7 @@ impl AppModel {
 /// GPUI entity bridging async Tokio operations and event streams into views.
 pub struct AppStore {
     pub model: AppModel,
+    pub playback_clock: Entity<PlaybackClock>,
     pub tokio: TokioHandle,
     pub client: Option<Arc<DeezerClient>>,
     pub player: Arc<AudioPlayer>,
@@ -709,8 +729,16 @@ impl AppStore {
         model.audio_devices = player.devices().unwrap_or_default();
         model.eq_config = player.eq_config();
 
+        let playback_clock = cx.new(|_| PlaybackClock {
+            position_ms: 0,
+            duration_ms: 0,
+            playback_state: model.playback_state,
+        });
+        let artwork = Arc::new(ArtworkCache::new(Some(cx.svg_renderer())));
+
         let store = Self {
             model,
+            playback_clock,
             tokio,
             client: None,
             player,
@@ -718,7 +746,7 @@ impl AppStore {
             dl_cancel: CancellationToken::new(),
             cache,
             platform,
-            artwork: Arc::new(ArtworkCache::new()),
+            artwork,
             media_sync_tx,
             play_seq: Arc::new(AtomicU64::new(0)),
         };
@@ -750,22 +778,38 @@ impl AppStore {
         store
     }
 
+    fn sync_clock(&self, cx: &mut gpui::App) {
+        let pos = self.model.position_ms;
+        let dur = self.model.duration_ms;
+        let state = self.model.playback_state;
+        self.playback_clock.update(cx, |clk, cx| {
+            clk.position_ms = pos;
+            clk.duration_ms = dur;
+            clk.playback_state = state;
+            cx.notify();
+        });
+    }
+
     fn start_artwork_event_loop(&self, cx: &mut Context<Self>) {
         let mut rx = self.artwork.subscribe();
         cx.spawn(async move |this, cx| {
-            loop {
-                match rx.recv().await {
-                    Ok(()) => {
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                            break;
-                        }
+            let mut last_notify = std::time::Instant::now() - Duration::from_secs(1);
+            while let Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
+                rx.recv().await
+            {
+                while rx.try_recv().is_ok() {}
+                let should_notify = last_notify.elapsed() >= Duration::from_millis(100);
+                let res = this.update(cx, |store, cx| {
+                    for img in store.artwork.take_evicted() {
+                        cx.drop_image(img, None);
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                            break;
-                        }
+                    if should_notify {
+                        last_notify = std::time::Instant::now();
+                        cx.notify();
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                });
+                if res.is_err() {
+                    break;
                 }
             }
         })
@@ -779,6 +823,7 @@ impl AppStore {
                 match rx.recv().await {
                     Ok(ev) => {
                         let res = this.update(cx, |store, cx| {
+                            let is_tick = matches!(ev, AudioEvent::PositionTick { .. });
                             let is_finished = matches!(ev, AudioEvent::TrackFinished { .. });
                             let is_transitioned =
                                 matches!(ev, AudioEvent::PreloadedTransitioned { .. });
@@ -793,8 +838,15 @@ impl AppStore {
                                     store.maybe_refetch_flow(false, cx);
                                 }
                                 store.sync_media_controls();
+                                store.sync_clock(cx);
                             }
-                            cx.notify();
+                            let lyrics_visible = matches!(
+                                store.model.overlay,
+                                OverlayState::QueueOverlay(NowPlayingTab::Lyrics)
+                            );
+                            if !is_tick || lyrics_visible {
+                                cx.notify();
+                            }
                         });
                         if res.is_err() {
                             break;
@@ -1032,7 +1084,7 @@ impl AppStore {
         self.model.arl_input.clear();
         self.model.favorites = Arc::new(Vec::new());
         self.model.favorite_ids.clear();
-        self.model.user_playlists.clear();
+        self.model.user_playlists = Arc::new(Vec::new());
         self.model.flow_tracks.clear();
         self.model.flow_active = false;
         self.model.flow_refetching = false;
@@ -1073,7 +1125,7 @@ impl AppStore {
                         store.model.set_favorites(fv);
                     }
                     if let Ok(pls) = playlists {
-                        store.model.user_playlists = pls;
+                        store.model.user_playlists = Arc::new(pls);
                     }
                     cx.notify();
                 }
@@ -1148,7 +1200,7 @@ impl AppStore {
                     });
                     if let Some(a) = alb {
                         if !store.model.saved_albums.iter().any(|x| x.id == a.id) {
-                            store.model.saved_albums.insert(0, a.clone());
+                            Arc::make_mut(&mut store.model.saved_albums).insert(0, a.clone());
                         }
                         store.model.detail_album = Some((a, Arc::new(tracks)));
                     }
@@ -1211,7 +1263,8 @@ impl AppStore {
                         .iter()
                         .any(|a| a.id == page.artist.id)
                     {
-                        store.model.saved_artists.insert(0, page.artist.clone());
+                        Arc::make_mut(&mut store.model.saved_artists)
+                            .insert(0, page.artist.clone());
                     }
                     store.model.detail_artist = Some(page);
                 }
@@ -1417,6 +1470,7 @@ impl AppStore {
                 self.player.toggle_pause();
                 self.model.playback_state = self.player.state();
                 self.sync_media_controls();
+                self.sync_clock(cx);
                 cx.notify();
             }
             PlaybackState::Stopped | PlaybackState::Errored => {
@@ -1434,6 +1488,7 @@ impl AppStore {
         self.model.playback_state = PlaybackState::Stopped;
         self.model.position_ms = 0;
         self.sync_media_controls();
+        self.sync_clock(cx);
         cx.notify();
     }
 
@@ -1491,6 +1546,7 @@ impl AppStore {
         self.player.seek_ms(ms);
         self.model.position_ms = ms;
         self.sync_media_controls();
+        self.sync_clock(cx);
         cx.notify();
     }
 
@@ -1610,6 +1666,7 @@ impl AppStore {
         self.model.current_lyrics = None;
         self.model.record_recently_played(&track);
         self.sync_media_controls();
+        self.sync_clock(cx);
         self.maybe_refetch_flow(false, cx);
         cx.notify();
 
@@ -1755,6 +1812,7 @@ impl AppStore {
             self.model.current_format = self.player.current_format();
         }
         self.sync_media_controls();
+        self.sync_clock(cx);
         cx.notify();
     }
 
@@ -1833,7 +1891,7 @@ impl AppStore {
                 .await;
             let _ = this.update(cx, |store, cx| {
                 if let Ok(Ok((_, pls))) = res {
-                    store.model.user_playlists = pls;
+                    store.model.user_playlists = Arc::new(pls);
                 }
                 cx.notify();
             });

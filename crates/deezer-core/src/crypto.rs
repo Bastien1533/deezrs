@@ -105,6 +105,15 @@ impl StripeDecryptor {
             self.buf.clear();
         }
     }
+
+    /// Decrypt one aligned 2048-byte stripe at `chunk_index` in place if
+    /// `chunk_index % 3 == 0` (non-encrypted stripes and partial tails are left unchanged).
+    pub fn decrypt_chunk_in_place(&self, chunk_index: u64, buf: &mut [u8]) {
+        if buf.len() == CHUNK_SIZE && chunk_index.is_multiple_of(3) {
+            let dec = decrypt_chunk(&self.cipher, buf);
+            buf.copy_from_slice(&dec);
+        }
+    }
 }
 
 fn decrypt_chunk(cipher: &Blowfish, chunk: &[u8]) -> [u8; CHUNK_SIZE] {

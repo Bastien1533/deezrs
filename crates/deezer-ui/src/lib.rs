@@ -7,11 +7,12 @@ pub mod state;
 pub mod theme;
 pub mod views;
 
+pub use artwork::{ArtworkCache, DEFAULT_ARTWORK_MAX_BYTES, DEFAULT_ARTWORK_MAX_ENTRIES, LruBudget};
 pub use layout::{Breakpoint, SafeAreaInsets};
 pub use platform::{MemoryPlatform, PlatformCapabilities, UiSettings};
 pub use state::{
     AppModel, AppStore, ArtistTab, AuthErrorKind, DownloadRow, DownloadsTab, MediaSyncSnapshot,
-    NavHistory, NowPlayingTab, OverlayState, Route, SearchTab,
+    NavHistory, NowPlayingTab, OverlayState, PlaybackClock, Route, SearchTab,
 };
 pub use theme::{ThemeMode, ThemeTokens};
 pub use views::RootView;

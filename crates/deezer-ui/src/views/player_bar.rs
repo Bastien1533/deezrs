@@ -11,7 +11,7 @@ use deezer_core::queue::RepeatMode;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, relative,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
 use crate::layout::Breakpoint;
@@ -20,13 +20,37 @@ use crate::theme::{ThemeTokens, format_duration_ms, quality_badge, quality_badge
 use crate::views::RootView;
 use crate::views::components::{accent_play_circle, cover_box, icon_button, pill_button};
 
+/// Isolated bottom PlayerBar entity so 200 ms `PlaybackClock` position ticks
+/// never force `RootView` or active album/playlist/library lists to re-render.
+pub struct PlayerBarView {
+    store: Entity<AppStore>,
+}
+
+impl PlayerBarView {
+    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+        let clock = store.read(cx).playback_clock.clone();
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&clock, |_, _, cx| cx.notify()).detach();
+        Self { store }
+    }
+}
+
+impl Render for PlayerBarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width_px = f32::from(window.viewport_size().width).max(320.0);
+        let bp = Breakpoint::from_width(width_px);
+        let theme = ThemeTokens::for_mode(self.store.read(cx).model.theme_mode());
+        render_player_bar(bp, width_px, &theme, &self.store, cx)
+    }
+}
+
 /// Render the persistent bottom PlayerBar (`76px` on Expanded/Medium; compact MiniPlayer on Compact).
-pub fn render_player_bar(
+pub fn render_player_bar<V: 'static>(
     bp: Breakpoint,
     viewport_width: f32,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
-    cx: &mut Context<RootView>,
+    cx: &mut Context<V>,
 ) -> AnyElement {
     let (
         current_track,
@@ -45,6 +69,7 @@ pub fn render_player_bar(
         queue_open,
     ) = {
         let s = store.read(cx);
+        let clk = s.playback_clock.read(cx);
         let cur = s.model.queue.current().cloned();
         let is_fav = cur
             .as_ref()
@@ -54,9 +79,9 @@ pub fn render_player_bar(
         let hi_res = fmt.is_some_and(|f| f.is_hi_res());
         (
             cur,
-            s.model.playback_state,
-            s.model.position_ms,
-            s.model.duration_ms,
+            clk.playback_state,
+            clk.position_ms,
+            clk.duration_ms,
             s.model.volume,
             s.model.muted,
             s.model.queue.repeat(),

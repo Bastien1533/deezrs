@@ -321,3 +321,30 @@ fn app_model_large_download_queue_and_clear_finished() {
     assert_eq!(model.downloads.len(), 150);
     assert!(model.downloads.iter().all(|r| !r.finished));
 }
+
+#[test]
+fn lru_artwork_budget_evicts_least_recently_used_and_respects_caps() {
+    let mut lru: deezer_ui::LruBudget<&'static str> = deezer_ui::LruBudget::new(3, 100);
+    assert!(lru.begin_fetch("u1"));
+    assert!(!lru.begin_fetch("u1")); // duplicate inflight blocked
+    assert!(lru.insert("u1".into(), "img1", 40).is_empty());
+
+    assert!(lru.begin_fetch("u2"));
+    assert!(lru.insert("u2".into(), "img2", 40).is_empty());
+
+    // Touch u1 so u2 becomes the LRU entry.
+    assert_eq!(lru.get("u1"), Some("img1"));
+
+    // Inserting u3 (40 bytes -> 120 > 100 cap) should evict u2, NOT u1.
+    let evicted = lru.insert("u3".into(), "img3", 40);
+    assert_eq!(evicted, vec!["img2"]);
+    assert_eq!(lru.len(), 2);
+    assert_eq!(lru.total_bytes(), 80);
+
+    // Inserting u4 + u5 triggers max_entries == 3 eviction cleanly.
+    assert!(lru.insert("u4".into(), "img4", 10).is_empty());
+    let evicted2 = lru.insert("u5".into(), "img5", 10);
+    assert_eq!(evicted2, vec!["img1"]);
+    assert_eq!(lru.len(), 3);
+    assert!(lru.total_bytes() <= 100);
+}

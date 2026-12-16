@@ -1,17 +1,20 @@
 //! Persistent 3-zone official-Deezer shell (`RootView`) + Responsive Compact mode
 //! + Overlays (`RecentSearches`, `SoundPopover`, `TrackContextMenu`, `QueueOverlay`).
 
-use deezer_core::models::Track;
+use std::ops::Range;
+
+use deezer_core::models::{Playlist, Track};
 use gpui::{
-    AnyElement, ClipboardEntry, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnyElement, AppContext, ClipboardEntry, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
 
 use crate::layout::Breakpoint;
 use crate::state::{AppStore, OverlayState, Route};
 use crate::theme::{ThemeTokens, quality_badge};
 use crate::views::components::{cover_box, icon_button, pill_button};
+use crate::views::player_bar::PlayerBarView;
 use crate::views::{
     artist, detail, downloads, home, library, login, player_bar, queue_overlay, search, settings,
 };
@@ -30,6 +33,7 @@ pub enum ActiveInput {
 
 pub struct RootView {
     pub store: Entity<AppStore>,
+    pub player_bar: Entity<PlayerBarView>,
     pub focus_handle: FocusHandle,
     active_input: ActiveInput,
 }
@@ -37,10 +41,13 @@ pub struct RootView {
 impl RootView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let store_for_pb = store.clone();
+        let player_bar = cx.new(|cx| PlayerBarView::new(store_for_pb, cx));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         Self {
             store,
+            player_bar,
             focus_handle,
             active_input: ActiveInput::None,
         }
@@ -215,7 +222,7 @@ impl Render for RootView {
             account,
             search_query,
             recent_searches,
-            playlists,
+            playlists_count,
             active_dl,
             banner,
             safe_area,
@@ -232,7 +239,7 @@ impl Render for RootView {
                 s.model.account.clone(),
                 s.model.search_query.clone(),
                 s.model.recent_searches.clone(),
-                s.model.user_playlists.clone(),
+                s.model.user_playlists.len(),
                 active_dl,
                 s.model.status_banner.clone(),
                 s.model.safe_area,
@@ -242,6 +249,7 @@ impl Render for RootView {
         let theme = ThemeTokens::for_mode(theme_mode);
         let active_input = self.active_input;
         let store = self.store.clone();
+        let content_width = (width_px - bp.sidebar_width_px(sidebar_collapsed)).max(280.0);
 
         let owns_virtual_scroll = matches!(
             route,
@@ -249,8 +257,12 @@ impl Render for RootView {
                 | Route::PlaylistDetail(_)
                 | Route::FavouriteTracks
                 | Route::Downloads
+                | Route::Playlists
+                | Route::Albums
+                | Route::Artists
         );
-        let main_body = render_route_body(bp, &route, active_input, &theme, &store, cx);
+        let main_body =
+            render_route_body(bp, content_width, &route, active_input, &theme, &store, cx);
 
         let mut shell = div()
             .id("deezrs-root")
@@ -296,9 +308,7 @@ impl Render for RootView {
                         .overflow_y_scroll()
                         .child(main_body)
                 })
-                .child(player_bar::render_player_bar(
-                    bp, width_px, &theme, &store, cx,
-                ))
+                .child(self.player_bar.clone())
                 .child(render_compact_tab_bar(&route, active_dl, safe_area.bottom, &theme, &store));
         } else {
             // Expanded / Medium 3-zone official Deezer shell:
@@ -309,7 +319,7 @@ impl Render for RootView {
                 &route,
                 can_back,
                 can_fwd,
-                &playlists,
+                playlists_count,
                 active_dl,
                 &theme,
                 &store,
@@ -359,9 +369,7 @@ impl Render for RootView {
                         .child(sidebar)
                         .child(right_pane),
                 )
-                .child(player_bar::render_player_bar(
-                    bp, width_px, &theme, &store, cx,
-                ));
+                .child(self.player_bar.clone());
         }
 
         // Floating overlays / popovers
@@ -412,6 +420,7 @@ impl Render for RootView {
 
 fn render_route_body(
     bp: Breakpoint,
+    content_width: f32,
     route: &Route,
     active_input: ActiveInput,
     theme: &ThemeTokens,
@@ -430,13 +439,15 @@ fn render_route_body(
             |view, cx| view.set_active_input(ActiveInput::DetailFilter, cx),
         ),
         Route::Playlists => library::render_playlists_grid(
+            bp,
+            content_width,
             theme,
             store,
             cx,
             |view, cx| view.set_active_input(ActiveInput::NewPlaylist, cx),
         ),
-        Route::Albums => library::render_albums_grid(theme, store, cx),
-        Route::Artists => library::render_artists_grid(theme, store, cx),
+        Route::Albums => library::render_albums_grid(bp, content_width, theme, store, cx),
+        Route::Artists => library::render_artists_grid(bp, content_width, theme, store, cx),
         Route::Podcasts => library::render_podcasts_view(theme, store, cx),
         Route::Downloads => downloads::render_downloads(active_input, theme, store, cx),
         Route::AlbumDetail(_) => detail::render_album_detail(theme, store, cx),
@@ -457,7 +468,7 @@ fn render_sidebar(
     route: &Route,
     can_back: bool,
     can_fwd: bool,
-    playlists: &[deezer_core::models::Playlist],
+    playlists_count: usize,
     active_dl: usize,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
@@ -685,62 +696,84 @@ fn render_sidebar(
                                     }),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("sidebar-playlists-scroll")
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .children(playlists.iter().enumerate().map(|(i, pl)| {
-                                let is_cur = *route == Route::PlaylistDetail(pl.id.clone());
-                                let pl_clone = pl.clone();
-                                let s_pl = store.clone();
-                                div()
-                                    .id(SharedString::from(format!("side-pl-{i}")))
-                                    .px(px(8.0))
-                                    .py(px(5.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .bg(if is_cur {
-                                        theme.bg_surface
+                    .child({
+                        let side_theme = *theme;
+                        let side_store = store.clone();
+                        let side_route = route.clone();
+                        uniform_list(
+                            "sidebar-playlists-list",
+                            playlists_count,
+                            cx.processor(move |_view, range: Range<usize>, _window, cx| {
+                                let slice: Vec<Playlist> = {
+                                    let s = side_store.read(cx);
+                                    let end = range.end.min(s.model.user_playlists.len());
+                                    if range.start < end {
+                                        s.model.user_playlists[range.start..end].to_vec()
                                     } else {
-                                        gpui::transparent_black().into()
-                                    })
-                                    .hover(|s| s.bg(theme.bg_hover))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        let p = pl_clone.clone();
-                                        s_pl.update(cx, |s, cx| s.open_playlist(p, cx));
-                                    })
-                                    .child(cover_box(
-                                        &pl.artwork_url,
-                                        28.0,
-                                        4.0,
-                                        &pl.name,
-                                        theme,
-                                        store,
-                                        cx,
-                                    ))
-                                    .child(
+                                        Vec::new()
+                                    }
+                                };
+                                slice
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(off, pl)| {
+                                        let i = range.start + off;
+                                        let is_cur =
+                                            side_route == Route::PlaylistDetail(pl.id.clone());
+                                        let s_pl = side_store.clone();
+                                        let title = pl.name.clone();
+                                        let art = pl.artwork_url.clone();
                                         div()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .text_color(if is_cur {
-                                                theme.accent
+                                            .id(SharedString::from(format!("side-pl-{i}")))
+                                            .w_full()
+                                            .h(px(36.0))
+                                            .px(px(8.0))
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .bg(if is_cur {
+                                                side_theme.bg_surface
                                             } else {
-                                                theme.text_secondary
+                                                gpui::transparent_black().into()
                                             })
-                                            .child(pl.name.clone()),
-                                    )
-                            })),
-                    ),
+                                            .hover(|s| s.bg(side_theme.bg_hover))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                let p = pl.clone();
+                                                s_pl.update(cx, |s, cx| s.open_playlist(p, cx));
+                                            })
+                                            .child(cover_box(
+                                                &art,
+                                                26.0,
+                                                4.0,
+                                                &title,
+                                                &side_theme,
+                                                &side_store,
+                                                cx,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .text_size(px(12.0))
+                                                    .text_color(if is_cur {
+                                                        side_theme.accent
+                                                    } else {
+                                                        side_theme.text_secondary
+                                                    })
+                                                    .child(title),
+                                            )
+                                            .into_any_element()
+                                    })
+                                    .collect()
+                            }),
+                        )
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                    }),
             )
         })
         .into_any_element()

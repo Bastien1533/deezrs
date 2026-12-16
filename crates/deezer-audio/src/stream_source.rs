@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use deezer_core::cache::{MediaCache, StreamMeta};
-use deezer_core::crypto::StripeDecryptor;
+use deezer_core::crypto::{CHUNK_SIZE, StripeDecryptor};
 use deezer_core::downloader::{CancellationToken, PlanRefreshFn};
 use deezer_core::models::StreamPlan;
 use reqwest::StatusCode;
@@ -105,12 +105,24 @@ impl GrowableStreamBuffer {
         self.cvar.notify_all();
     }
 
-    /// Abort the stream immediately (e.g., on Stop/Skip) so blocked readers unblock at once.
+    /// Abort the stream immediately (e.g., on Stop/Skip) so blocked readers unblock at once
+    /// and buffered audio bytes are released back to the allocator.
     pub fn abort(&self) {
         let mut g = self.state.lock().expect("stream buffer lock poisoned");
         g.aborted = true;
         g.eof = true;
+        g.data.clear();
+        g.data.shrink_to_fit();
         self.cvar.notify_all();
+    }
+
+    /// Currently allocated byte capacity of the RAM buffer.
+    pub fn capacity(&self) -> usize {
+        self.state
+            .lock()
+            .expect("stream buffer lock poisoned")
+            .data
+            .capacity()
     }
 
     /// Number of bytes buffered so far.
@@ -235,10 +247,113 @@ impl MediaSource for ProgressiveStreamSource {
     }
 }
 
-/// Unified audio media input covering progressive HTTP/cache streams, direct
-/// local `.mp3`/`.flac` files (Deemix offline downloads), and in-memory test buffers.
+/// Seekable on-disk [`MediaSource`] that decrypts `BF_CBC_STRIPE` chunks
+/// lazily (2 KiB window) from a completed `MediaCache` ciphertext file without
+/// copying the entire track into RAM.
+pub struct CachedDecryptingSource {
+    file: File,
+    byte_len: u64,
+    pos: u64,
+    decryptor: Option<StripeDecryptor>,
+    cached_chunk_idx: u64,
+    cached_chunk_len: usize,
+    chunk_buf: [u8; CHUNK_SIZE],
+}
+
+impl CachedDecryptingSource {
+    pub fn new(file: File, byte_len: u64, track_id: &str, encrypted: bool) -> Result<Self> {
+        let decryptor = if encrypted {
+            Some(StripeDecryptor::new(track_id)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            file,
+            byte_len,
+            pos: 0,
+            decryptor,
+            cached_chunk_idx: u64::MAX,
+            cached_chunk_len: 0,
+            chunk_buf: [0u8; CHUNK_SIZE],
+        })
+    }
+
+    fn load_chunk(&mut self, chunk_idx: u64) -> io::Result<()> {
+        let chunk_start = chunk_idx * (CHUNK_SIZE as u64);
+        let remaining = self.byte_len.saturating_sub(chunk_start);
+        let want = (remaining.min(CHUNK_SIZE as u64)) as usize;
+        self.file.seek(SeekFrom::Start(chunk_start))?;
+        let mut filled = 0usize;
+        while filled < want {
+            match self.file.read(&mut self.chunk_buf[filled..want]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        if let Some(ref dec) = self.decryptor {
+            dec.decrypt_chunk_in_place(chunk_idx, &mut self.chunk_buf[..filled]);
+        }
+        self.cached_chunk_idx = chunk_idx;
+        self.cached_chunk_len = filled;
+        Ok(())
+    }
+}
+
+impl Read for CachedDecryptingSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() || self.pos >= self.byte_len {
+            return Ok(0);
+        }
+        let chunk_idx = self.pos / (CHUNK_SIZE as u64);
+        if chunk_idx != self.cached_chunk_idx {
+            self.load_chunk(chunk_idx)?;
+        }
+        let in_chunk = (self.pos % (CHUNK_SIZE as u64)) as usize;
+        if in_chunk >= self.cached_chunk_len {
+            return Ok(0);
+        }
+        let n = (self.cached_chunk_len - in_chunk).min(out.len());
+        out[..n].copy_from_slice(&self.chunk_buf[in_chunk..in_chunk + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for CachedDecryptingSource {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let target: i128 = match style {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::Current(delta) => (self.pos as i128) + (delta as i128),
+            SeekFrom::End(delta) => (self.byte_len as i128) + (delta as i128),
+        };
+        if target < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before start of stream",
+            ));
+        }
+        self.pos = (target as u64).min(self.byte_len);
+        Ok(self.pos)
+    }
+}
+
+impl MediaSource for CachedDecryptingSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.byte_len)
+    }
+}
+
+/// Unified audio media input covering progressive HTTP/cache streams, on-disk
+/// encrypted cache streams, direct local `.mp3`/`.flac` files, and memory buffers.
 pub enum MediaInput {
     Progressive(ProgressiveStreamSource),
+    CachedFile(Box<CachedDecryptingSource>),
     LocalFile { file: File, byte_len: u64 },
     Memory(Cursor<Vec<u8>>),
 }
@@ -255,6 +370,18 @@ impl MediaInput {
         Ok((Self::LocalFile { file, byte_len }, ext))
     }
 
+    /// Open a cached ciphertext file lazily with a 2 KiB stripe window (zero full-file RAM copy).
+    pub fn open_cached_file(
+        file: File,
+        byte_len: u64,
+        track_id: &str,
+        encrypted: bool,
+    ) -> Result<Self> {
+        Ok(Self::CachedFile(Box::new(CachedDecryptingSource::new(
+            file, byte_len, track_id, encrypted,
+        )?)))
+    }
+
     /// Wrap an in-memory byte buffer (ideal for headless unit tests).
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self::Memory(Cursor::new(bytes))
@@ -265,6 +392,7 @@ impl Read for MediaInput {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Progressive(s) => s.read(buf),
+            Self::CachedFile(s) => s.read(buf),
             Self::LocalFile { file, .. } => file.read(buf),
             Self::Memory(c) => c.read(buf),
         }
@@ -275,6 +403,7 @@ impl Seek for MediaInput {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         match self {
             Self::Progressive(s) => s.seek(pos),
+            Self::CachedFile(s) => s.seek(pos),
             Self::LocalFile { file, .. } => file.seek(pos),
             Self::Memory(c) => c.seek(pos),
         }
@@ -285,6 +414,7 @@ impl MediaSource for MediaInput {
     fn is_seekable(&self) -> bool {
         match self {
             Self::Progressive(s) => s.is_seekable(),
+            Self::CachedFile(s) => s.is_seekable(),
             Self::LocalFile { .. } | Self::Memory(_) => true,
         }
     }
@@ -292,6 +422,7 @@ impl MediaSource for MediaInput {
     fn byte_len(&self) -> Option<u64> {
         match self {
             Self::Progressive(s) => s.byte_len(),
+            Self::CachedFile(s) => s.byte_len(),
             Self::LocalFile { byte_len, .. } => Some(*byte_len),
             Self::Memory(c) => Some(c.get_ref().len() as u64),
         }

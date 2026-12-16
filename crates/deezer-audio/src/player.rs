@@ -618,9 +618,27 @@ impl AudioPlayer {
         let track_id = plan.track_id.clone();
         let gain_db = plan.gain_db;
         let format = plan.format.clone();
+        let cancel = CancellationToken::new();
+
+        // Cache hit: stream & decrypt directly from disk using a 2 KiB window (zero RAM copy).
+        if let Some(ref mc) = self.cache
+            && let Some((file, byte_len)) = mc.get(&plan.cache_key())
+        {
+            let source = MediaInput::open_cached_file(file, byte_len, &track_id, plan.encrypted)?;
+            return self.start_source(
+                track_id,
+                source,
+                Some(ext),
+                duration_ms,
+                gain_db,
+                format,
+                cancel,
+                None,
+            );
+        }
+
         let buf = Arc::new(GrowableStreamBuffer::with_capacity(256 * 1024));
         let source = MediaInput::Progressive(ProgressiveStreamSource::new(buf.clone()));
-        let cancel = CancellationToken::new();
 
         // Spawn async HTTP/cache feeder task.
         let http = self.http.clone();
@@ -725,9 +743,27 @@ impl AudioPlayer {
         let track_id = plan.track_id.clone();
         let gain_db = plan.gain_db;
         let format = plan.format.clone();
+        let cancel = CancellationToken::new();
+
+        // Cache hit: stream & decrypt directly from disk (zero full-file RAM buffer).
+        if let Some(ref mc) = self.cache
+            && let Some((file, byte_len)) = mc.get(&plan.cache_key())
+        {
+            let source = MediaInput::open_cached_file(file, byte_len, &track_id, plan.encrypted)?;
+            return self.install_preload(
+                track_id,
+                source,
+                Some(ext),
+                duration_ms,
+                gain_db,
+                format,
+                cancel,
+                None,
+            );
+        }
+
         let buf = Arc::new(GrowableStreamBuffer::with_capacity(256 * 1024));
         let source = MediaInput::Progressive(ProgressiveStreamSource::new(buf.clone()));
-        let cancel = CancellationToken::new();
 
         let http = self.http.clone();
         let cache = self.cache.clone();

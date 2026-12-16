@@ -591,3 +591,59 @@ fn player_created_outside_tokio_starts_supervisor_on_play_inside_tokio() {
     let rendered = out.pump_frames(1024);
     assert!(rendered.iter().any(|&s| s.abs() > 0.1));
 }
+
+#[test]
+fn cached_decrypting_source_reads_and_seeks_lazily_and_abort_frees_ram() {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let buf = GrowableStreamBuffer::with_capacity(128 * 1024);
+    buf.append(&[42u8; 64 * 1024]);
+    assert!(buf.capacity() >= 64 * 1024);
+    buf.abort();
+    assert_eq!(buf.len(), 0);
+    assert_eq!(buf.capacity(), 0);
+
+    // Build an arbitrary 15,000-byte multi-stripe Blowfish ciphertext file (7 full chunks + tail).
+    let plain: Vec<u8> = (0..15_000).map(|i| ((i * 37) % 251) as u8).collect();
+    let track_id = "998877";
+    let cipher = encrypt_track(track_id, &plain).unwrap();
+
+    let dir = temp_dir("cached_src");
+    let path = dir.join("track.enc");
+    fs::write(&path, &cipher).unwrap();
+
+    let file = fs::File::open(&path).unwrap();
+    let mut src =
+        deezer_audio::stream_source::CachedDecryptingSource::new(file, cipher.len() as u64, track_id, true)
+            .unwrap();
+
+    // Random-stride sequential read across multiple stripe boundaries.
+    let mut read_back = Vec::new();
+    let mut tmp = [0u8; 777];
+    loop {
+        let n = src.read(&mut tmp).unwrap();
+        if n == 0 {
+            break;
+        }
+        read_back.extend_from_slice(&tmp[..n]);
+    }
+    assert_eq!(read_back, plain);
+
+    // Backward + middle-of-stripe seeks match exact plaintext bytes.
+    src.seek(SeekFrom::Start(4096 + 123)).unwrap();
+    let mut slice = [0u8; 3000];
+    let mut filled = 0;
+    while filled < slice.len() {
+        let n = src.read(&mut slice[filled..]).unwrap();
+        assert!(n > 0);
+        filled += n;
+    }
+    assert_eq!(&slice[..], &plain[4096 + 123..4096 + 123 + 3000]);
+
+    let _ = src.seek(SeekFrom::End(-500)).unwrap();
+    let mut tail = [0u8; 500];
+    src.read_exact(&mut tail).unwrap();
+    assert_eq!(&tail[..], &plain[plain.len() - 500..]);
+
+    let _ = fs::remove_dir_all(&dir);
+}

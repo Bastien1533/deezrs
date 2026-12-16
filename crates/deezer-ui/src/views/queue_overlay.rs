@@ -10,7 +10,7 @@
 use deezer_audio::dsp::{EQ_FREQS, EqPreset};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 
 use crate::layout::Breakpoint;
@@ -29,7 +29,7 @@ pub fn render_queue_overlay(
     let (
         current,
         current_idx,
-        queue_tracks,
+        queue_len,
         source_label,
         lyrics,
         pos_ms,
@@ -47,12 +47,7 @@ pub fn render_queue_overlay(
         (
             cur,
             s.model.queue.current_index(),
-            s.model
-                .queue
-                .ordered_tracks()
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>(),
+            s.model.queue.len(),
             s.model.current_source_label.clone(),
             s.model.current_lyrics.clone(),
             s.model.position_ms,
@@ -203,101 +198,147 @@ pub fn render_queue_overlay(
     // Right panel switches cleanly between Queue list, Synced Lyrics, and 10-Band EQ.
     let right_panel = match active_tab {
         NowPlayingTab::Artwork => {
+            let list_theme = *theme;
+            let list_store = store.clone();
             div()
-                .id("qo-artwork-scroll")
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(8.0))
                 .child(
                     div()
-                        .mb(px(8.0))
+                        .flex_none()
                         .text_size(px(14.0))
                         .text_color(theme.text_secondary)
-                        .child(format!("Playing next ({} tracks)", queue_tracks.len())),
+                        .child(format!("Playing next ({queue_len} tracks)")),
                 )
-                .children(queue_tracks.iter().enumerate().map(|(i, t)| {
-                    let is_cur = current_idx == Some(i);
-                    let s_jump = store.clone();
-                    let s_up = store.clone();
-                    let s_rem = store.clone();
-                    div()
-                        .id(SharedString::from(format!("qo-item-{i}-{}", t.id)))
-                        .w_full()
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(if is_cur {
-                            theme.bg_surface
-                        } else {
-                            gpui::transparent_black().into()
-                        })
-                        .hover(|s| s.bg(theme.bg_hover))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            s_jump.update(cx, |s, cx| s.jump_queue(i, cx));
-                        })
-                        .child(cover_box(
-                            &t.artwork_url,
-                            38.0,
-                            4.0,
-                            &t.name,
-                            theme,
-                            store,
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(13.0))
-                                .text_color(if is_cur {
-                                    theme.accent
+                .child(
+                    uniform_list(
+                        "qo-queue-list",
+                        queue_len,
+                        cx.processor(move |_view, range: std::ops::Range<usize>, _window, cx| {
+                            let rows: Vec<deezer_core::models::Track> = {
+                                let s = list_store.read(cx);
+                                let ordered = s.model.queue.ordered_tracks();
+                                let end = range.end.min(ordered.len());
+                                if range.start < end {
+                                    ordered[range.start..end]
+                                        .iter()
+                                        .copied()
+                                        .cloned()
+                                        .collect()
                                 } else {
-                                    theme.text_primary
+                                    Vec::new()
+                                }
+                            };
+                            rows.into_iter()
+                                .enumerate()
+                                .map(|(off, t)| {
+                                    let i = range.start + off;
+                                    let is_cur = current_idx == Some(i);
+                                    let s_jump = list_store.clone();
+                                    let s_up = list_store.clone();
+                                    let s_rem = list_store.clone();
+                                    div()
+                                        .id(SharedString::from(format!("qo-item-{i}-{}", t.id)))
+                                        .w_full()
+                                        .h(px(52.0))
+                                        .px(px(12.0))
+                                        .rounded(px(6.0))
+                                        .bg(if is_cur {
+                                            list_theme.bg_surface
+                                        } else {
+                                            gpui::transparent_black().into()
+                                        })
+                                        .hover(|s| s.bg(list_theme.bg_hover))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(12.0))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            s_jump.update(cx, |s, cx| s.jump_queue(i, cx));
+                                        })
+                                        .child(cover_box(
+                                            &t.artwork_url,
+                                            38.0,
+                                            4.0,
+                                            &t.name,
+                                            &list_theme,
+                                            &list_store,
+                                            cx,
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(13.0))
+                                                .text_color(if is_cur {
+                                                    list_theme.accent
+                                                } else {
+                                                    list_theme.text_primary
+                                                })
+                                                .truncate()
+                                                .child(t.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(160.0))
+                                                .text_size(px(12.0))
+                                                .text_color(list_theme.text_secondary)
+                                                .truncate()
+                                                .child(t.artist_line()),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(48.0))
+                                                .text_size(px(12.0))
+                                                .text_color(list_theme.text_muted)
+                                                .text_right()
+                                                .child(format_duration_ms(t.duration_ms)),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                SharedString::from(format!("qo-up-{i}")),
+                                                "↑",
+                                                26.0,
+                                                false,
+                                                &list_theme,
+                                            )
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                if i > 0 {
+                                                    s_up.update(cx, |s, cx| {
+                                                        s.move_queue_item(i, i - 1, cx)
+                                                    });
+                                                }
+                                            }),
+                                        )
+                                        .child(
+                                            icon_button(
+                                                SharedString::from(format!("qo-rm-{i}")),
+                                                "✕",
+                                                26.0,
+                                                false,
+                                                &list_theme,
+                                            )
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                s_rem.update(cx, |s, cx| {
+                                                    s.remove_queue_index(i, cx)
+                                                });
+                                            }),
+                                        )
+                                        .into_any_element()
                                 })
-                                .truncate()
-                                .child(t.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .w(px(160.0))
-                                .text_size(px(12.0))
-                                .text_color(theme.text_secondary)
-                                .truncate()
-                                .child(t.artist_line()),
-                        )
-                        .child(
-                            div()
-                                .w(px(48.0))
-                                .text_size(px(12.0))
-                                .text_color(theme.text_muted)
-                                .text_right()
-                                .child(format_duration_ms(t.duration_ms)),
-                        )
-                        .child(
-                            icon_button(SharedString::from(format!("qo-up-{i}")), "↑", 26.0, false, theme)
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    if i > 0 {
-                                        s_up.update(cx, |s, cx| s.move_queue_item(i, i - 1, cx));
-                                    }
-                                }),
-                        )
-                        .child(
-                            icon_button(SharedString::from(format!("qo-rm-{i}")), "✕", 26.0, false, theme)
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    s_rem.update(cx, |s, cx| s.remove_queue_index(i, cx));
-                                }),
-                        )
-                }))
+                                .collect()
+                        }),
+                    )
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full(),
+                )
                 .into_any_element()
         }
         NowPlayingTab::Lyrics => {

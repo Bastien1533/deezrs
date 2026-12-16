@@ -1,20 +1,26 @@
 //! Library Grid Views (`Playlists`, `Albums`, `Artists`, `Podcasts`).
 //!
-//! Matches `screenshots/Screenshot 2026-12-16 at 15.03.07.png`, `15.03.10.png`,
-//! and `15.03.13.png`: count pills, `+ Create a playlist`, inline filter,
-//! square cards for Playlists/Albums, and circular portrait cards for Artists.
+//! Uses GPUI `uniform_list` over responsive grid rows so large Libraries scroll
+//! smoothly without cloning or rendering off-screen cards.
 
+use std::ops::Range;
+use std::sync::Arc;
+
+use deezer_core::models::{Album, ArtistInfo, Playlist};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px,
+    SharedString, Styled, div, px, uniform_list,
 };
 
+use crate::layout::Breakpoint;
 use crate::state::AppStore;
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
 use crate::views::components::{album_card, artist_circle_card, cover_box, pill_button, playlist_card};
 
 pub fn render_playlists_grid(
+    bp: Breakpoint,
+    content_width: f32,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
@@ -23,7 +29,7 @@ pub fn render_playlists_grid(
     let (playlists, show_new, new_title, filter) = {
         let s = store.read(cx);
         (
-            s.model.user_playlists.clone(),
+            Arc::clone(&s.model.user_playlists),
             s.model.show_new_playlist_input,
             s.model.new_playlist_title.clone(),
             s.model.library_filter.clone(),
@@ -31,21 +37,30 @@ pub fn render_playlists_grid(
     };
 
     let q = filter.trim().to_ascii_lowercase();
-    let visible: Vec<_> = playlists
-        .into_iter()
-        .filter(|p| q.is_empty() || p.name.to_ascii_lowercase().contains(&q))
-        .collect();
+    let visible: Arc<Vec<Playlist>> = if q.is_empty() {
+        playlists
+    } else {
+        Arc::new(
+            playlists
+                .iter()
+                .filter(|p| p.name.to_ascii_lowercase().contains(&q))
+                .cloned()
+                .collect(),
+        )
+    };
 
     let store_create = store.clone();
 
     let mut root = div()
         .w_full()
+        .h_full()
         .p(px(24.0))
         .flex()
         .flex_col()
-        .gap(px(20.0))
+        .gap(px(18.0))
         .child(
             div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -88,6 +103,7 @@ pub fn render_playlists_grid(
     if show_new {
         root = root.child(
             div()
+                .flex_none()
                 .p(px(12.0))
                 .rounded(px(10.0))
                 .bg(theme.bg_surface)
@@ -131,12 +147,40 @@ pub fn render_playlists_grid(
                 .child("No playlists loaded yet. Login with ARL or create one above."),
         );
     } else {
+        let cols = bp.grid_columns(content_width).max(2);
+        let row_count = visible.len().div_ceil(cols);
+        let grid_theme = *theme;
+        let grid_store = store.clone();
+
         root = root.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(18.0))
-                .children(visible.iter().enumerate().map(|(i, p)| playlist_card(p, i, theme, store, cx))),
+            uniform_list(
+                "lib-playlists-grid",
+                row_count,
+                cx.processor(move |_view, range: Range<usize>, _window, cx| {
+                    let mut rows = Vec::with_capacity(range.len());
+                    for row_idx in range {
+                        let start = row_idx * cols;
+                        let end = (start + cols).min(visible.len());
+                        let row_el = div()
+                            .id(SharedString::from(format!("pl-grid-row-{row_idx}")))
+                            .w_full()
+                            .h(px(238.0))
+                            .pb(px(18.0))
+                            .flex()
+                            .items_start()
+                            .gap(px(18.0))
+                            .children((start..end).map(|i| {
+                                playlist_card(&visible[i], i, &grid_theme, &grid_store, cx)
+                            }))
+                            .into_any_element();
+                        rows.push(row_el);
+                    }
+                    rows
+                }),
+            )
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full(),
         );
     }
 
@@ -144,31 +188,37 @@ pub fn render_playlists_grid(
 }
 
 pub fn render_albums_grid(
+    bp: Breakpoint,
+    content_width: f32,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let albums = {
+    let albums: Arc<Vec<Album>> = {
         let s = store.read(cx);
         if !s.model.saved_albums.is_empty() {
-            s.model.saved_albums.clone()
+            Arc::clone(&s.model.saved_albums)
         } else {
-            s.model
-                .charts
-                .as_ref()
-                .map(|c| c.albums.clone())
-                .unwrap_or_default()
+            Arc::new(
+                s.model
+                    .charts
+                    .as_ref()
+                    .map(|c| c.albums.clone())
+                    .unwrap_or_default(),
+            )
         }
     };
 
-    div()
+    let mut root = div()
         .w_full()
+        .h_full()
         .p(px(24.0))
         .flex()
         .flex_col()
-        .gap(px(20.0))
+        .gap(px(18.0))
         .child(
             div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -188,43 +238,88 @@ pub fn render_albums_grid(
                         .text_color(theme.text_secondary)
                         .child(albums.len().to_string()),
                 ),
-        )
-        .child(
+        );
+
+    if albums.is_empty() {
+        root = root.child(
             div()
-                .flex()
-                .flex_wrap()
-                .gap(px(18.0))
-                .children(albums.iter().enumerate().map(|(i, a)| album_card(a, i, theme, store, cx))),
-        )
-        .into_any_element()
+                .text_size(px(13.0))
+                .text_color(theme.text_secondary)
+                .child("No saved albums yet."),
+        );
+    } else {
+        let cols = bp.grid_columns(content_width).max(2);
+        let row_count = albums.len().div_ceil(cols);
+        let grid_theme = *theme;
+        let grid_store = store.clone();
+
+        root = root.child(
+            uniform_list(
+                "lib-albums-grid",
+                row_count,
+                cx.processor(move |_view, range: Range<usize>, _window, cx| {
+                    let mut rows = Vec::with_capacity(range.len());
+                    for row_idx in range {
+                        let start = row_idx * cols;
+                        let end = (start + cols).min(albums.len());
+                        let row_el = div()
+                            .id(SharedString::from(format!("alb-grid-row-{row_idx}")))
+                            .w_full()
+                            .h(px(236.0))
+                            .pb(px(18.0))
+                            .flex()
+                            .items_start()
+                            .gap(px(18.0))
+                            .children((start..end).map(|i| {
+                                album_card(&albums[i], i, &grid_theme, &grid_store, cx)
+                            }))
+                            .into_any_element();
+                        rows.push(row_el);
+                    }
+                    rows
+                }),
+            )
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full(),
+        );
+    }
+
+    root.into_any_element()
 }
 
 pub fn render_artists_grid(
+    bp: Breakpoint,
+    content_width: f32,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let artists = {
+    let artists: Arc<Vec<ArtistInfo>> = {
         let s = store.read(cx);
         if !s.model.saved_artists.is_empty() {
-            s.model.saved_artists.clone()
+            Arc::clone(&s.model.saved_artists)
         } else {
-            s.model
-                .charts
-                .as_ref()
-                .map(|c| c.artists.clone())
-                .unwrap_or_default()
+            Arc::new(
+                s.model
+                    .charts
+                    .as_ref()
+                    .map(|c| c.artists.clone())
+                    .unwrap_or_default(),
+            )
         }
     };
 
-    div()
+    let mut root = div()
         .w_full()
+        .h_full()
         .p(px(24.0))
         .flex()
         .flex_col()
-        .gap(px(20.0))
+        .gap(px(18.0))
         .child(
             div()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -244,20 +339,54 @@ pub fn render_artists_grid(
                         .text_color(theme.text_secondary)
                         .child(artists.len().to_string()),
                 ),
-        )
-        .child(
+        );
+
+    if artists.is_empty() {
+        root = root.child(
             div()
-                .flex()
-                .flex_wrap()
-                .gap(px(20.0))
-                .children(
-                    artists
-                        .iter()
-                        .enumerate()
-                        .map(|(i, a)| artist_circle_card(a, i, theme, store, cx)),
-                ),
-        )
-        .into_any_element()
+                .text_size(px(13.0))
+                .text_color(theme.text_secondary)
+                .child("No artists loaded yet."),
+        );
+    } else {
+        let cols = bp.grid_columns(content_width).max(2);
+        let row_count = artists.len().div_ceil(cols);
+        let grid_theme = *theme;
+        let grid_store = store.clone();
+
+        root = root.child(
+            uniform_list(
+                "lib-artists-grid",
+                row_count,
+                cx.processor(move |_view, range: Range<usize>, _window, cx| {
+                    let mut rows = Vec::with_capacity(range.len());
+                    for row_idx in range {
+                        let start = row_idx * cols;
+                        let end = (start + cols).min(artists.len());
+                        let row_el = div()
+                            .id(SharedString::from(format!("art-grid-row-{row_idx}")))
+                            .w_full()
+                            .h(px(214.0))
+                            .pb(px(18.0))
+                            .flex()
+                            .items_start()
+                            .gap(px(20.0))
+                            .children((start..end).map(|i| {
+                                artist_circle_card(&artists[i], i, &grid_theme, &grid_store, cx)
+                            }))
+                            .into_any_element();
+                        rows.push(row_el);
+                    }
+                    rows
+                }),
+            )
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full(),
+        );
+    }
+
+    root.into_any_element()
 }
 
 pub fn render_podcasts_view(
@@ -282,20 +411,20 @@ pub fn render_podcasts_view(
             div()
                 .text_size(px(13.0))
                 .text_color(theme.text_secondary)
-                .child("Use the top search bar to discover podcasts and episodes.")
+                .child("Search for a show in the top search bar to explore podcasts.")
                 .into_any_element()
         } else {
             div()
                 .flex()
                 .flex_wrap()
-                .gap(px(16.0))
+                .gap(px(18.0))
                 .children(podcasts.iter().enumerate().map(|(i, p)| {
                     div()
-                        .id(SharedString::from(format!("pod-card-{i}-{}", p.id)))
+                        .id(SharedString::from(format!("pod-card-{i}")))
                         .w(px(176.0))
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(cover_box(
                             &p.artwork_url,
                             176.0,

@@ -13,17 +13,24 @@ use crate::state::{AppStore, OverlayState, Route};
 use crate::theme::{ThemeTokens, explicit_badge, format_duration_ms};
 use crate::views::RootView;
 
-/// Render cached artwork or a subtle themed placeholder box (square or circular).
-pub fn cover_box(
+/// Render cached `RenderImage` artwork (sized to its display tier) or a subtle themed placeholder.
+pub fn cover_box<V: 'static>(
     url: &str,
     size_px: f32,
     radius_px: f32,
     fallback_text: &str,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
-    cx: &mut Context<RootView>,
+    cx: &mut Context<V>,
 ) -> AnyElement {
-    let upgraded = upgrade_artwork_url(url, if size_px >= 140.0 { 500 } else { 250 });
+    let tier = if size_px <= 64.0 {
+        120
+    } else if size_px <= 220.0 {
+        250
+    } else {
+        500
+    };
+    let upgraded = upgrade_artwork_url(url, tier);
 
     let maybe_img = {
         let s = store.read(cx);

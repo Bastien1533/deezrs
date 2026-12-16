@@ -860,7 +860,17 @@ impl DownloadManager {
 
         let ev_tx = self.events.clone();
         let tid_for_cb = track.id.clone();
+        let mut last_emit: Option<Instant> = None;
         let progress_cb: ProgressCallback = Box::new(move |bytes, total, speed_bps| {
+            let now = Instant::now();
+            let done = total.is_some_and(|t| t > 0 && bytes >= t);
+            let due = last_emit
+                .map(|prev| now.duration_since(prev) >= Duration::from_millis(120))
+                .unwrap_or(true);
+            if !due && !done {
+                return;
+            }
+            last_emit = Some(now);
             let _ = ev_tx.send(DownloadEvent::Downloading {
                 job_id,
                 track_id: tid_for_cb.clone(),

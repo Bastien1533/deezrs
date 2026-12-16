@@ -1,0 +1,24 @@
+[package]
+name = "desktop-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Cross-platform desktop GPUI entrypoint for OpenDeezer (deezrs)"
+
+[[bin]]
+name = "deezrs"
+path = "src/main.rs"
+
+[dependencies]
+deezer-audio = { path = "../deezer-audio" }
+deezer-core = { path = "../deezer-core" }
+deezer-ui = { path = "../deezer-ui" }
+directories.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+souvlaki.workspace = true
+tokio.workspace = true
+tracing.workspace = true

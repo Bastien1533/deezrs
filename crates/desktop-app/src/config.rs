@@ -1,0 +1,352 @@
+//! Desktop persisted configuration (`0600` JSON) and OS `PlatformCapabilities`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use deezer_audio::dsp::{EQ_BANDS, EqPreset};
+use deezer_core::models::{AudioQuality, DownloadQuality};
+use deezer_core::queue::RepeatMode;
+use deezer_ui::{PlatformCapabilities, UiSettings};
+use directories::{ProjectDirs, UserDirs};
+use serde::{Deserialize, Serialize};
+
+/// Persisted JSON configuration stored in the user's config directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopConfig {
+    pub arl: Option<String>,
+    pub profile_id: Option<String>,
+    pub stream_quality: AudioQuality,
+    pub download_quality: DownloadQuality,
+    pub bitrate_fallback: bool,
+    pub isrc_fallback: bool,
+    pub download_dir: PathBuf,
+    pub folder_template: String,
+    pub track_template: String,
+    pub save_folder_cover: bool,
+    pub save_lrc_lyrics: bool,
+    pub volume: f32,
+    pub replay_gain: bool,
+    pub gapless: bool,
+    pub crossfade_ms: u32,
+    pub eq_enabled: bool,
+    pub mono_downmix: bool,
+    pub eq_preset: String,
+    pub eq_gains_db: [f64; EQ_BANDS],
+    pub eq_preamp_db: f64,
+    pub repeat_mode: RepeatMode,
+    pub shuffle: bool,
+    pub dark_mode: bool,
+    pub output_device: Option<String>,
+    pub window_width: f32,
+    pub window_height: f32,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        let ui = UiSettings::default();
+        Self {
+            arl: ui.arl,
+            profile_id: ui.profile_id,
+            stream_quality: AudioQuality::Mp3_320,
+            download_quality: DownloadQuality::Mp3_320,
+            bitrate_fallback: ui.bitrate_fallback,
+            isrc_fallback: ui.isrc_fallback,
+            download_dir: default_music_dir(),
+            folder_template: ui.folder_template,
+            track_template: ui.track_template,
+            save_folder_cover: ui.save_folder_cover,
+            save_lrc_lyrics: ui.save_lrc_lyrics,
+            volume: ui.volume,
+            replay_gain: ui.replay_gain,
+            gapless: ui.gapless,
+            crossfade_ms: ui.crossfade_ms,
+            eq_enabled: ui.eq_enabled,
+            mono_downmix: ui.mono_downmix,
+            eq_preset: ui.eq_preset.as_str().to_string(),
+            eq_gains_db: ui.eq_gains_db,
+            eq_preamp_db: ui.eq_preamp_db,
+            repeat_mode: ui.repeat_mode,
+            shuffle: ui.shuffle,
+            dark_mode: ui.dark_mode,
+            output_device: ui.output_device,
+            window_width: 1280.0,
+            window_height: 820.0,
+        }
+    }
+}
+
+impl DesktopConfig {
+    pub fn to_ui_settings(&self, fallback_dl_dir: &Path) -> UiSettings {
+        let eq_preset = if self.eq_preset.eq_ignore_ascii_case("custom") {
+            EqPreset::Custom
+        } else {
+            EqPreset::parse(&self.eq_preset).unwrap_or(EqPreset::Flat)
+        };
+        let download_dir = if self.download_dir.as_os_str().is_empty() {
+            fallback_dl_dir.to_path_buf()
+        } else {
+            self.download_dir.clone()
+        };
+        UiSettings {
+            arl: self.arl.clone(),
+            profile_id: self.profile_id.clone(),
+            stream_quality: self.stream_quality,
+            download_quality: self.download_quality,
+            bitrate_fallback: self.bitrate_fallback,
+            isrc_fallback: self.isrc_fallback,
+            download_dir,
+            folder_template: self.folder_template.clone(),
+            track_template: self.track_template.clone(),
+            save_folder_cover: self.save_folder_cover,
+            save_lrc_lyrics: self.save_lrc_lyrics,
+            volume: self.volume,
+            replay_gain: self.replay_gain,
+            gapless: self.gapless,
+            crossfade_ms: self.crossfade_ms,
+            eq_enabled: self.eq_enabled,
+            mono_downmix: self.mono_downmix,
+            eq_preset,
+            eq_gains_db: self.eq_gains_db,
+            eq_preamp_db: self.eq_preamp_db,
+            repeat_mode: self.repeat_mode,
+            shuffle: self.shuffle,
+            dark_mode: self.dark_mode,
+            output_device: self.output_device.clone(),
+        }
+    }
+
+    pub fn update_from_ui(&mut self, ui: &UiSettings) {
+        self.arl = ui.arl.clone();
+        self.profile_id = ui.profile_id.clone();
+        self.stream_quality = ui.stream_quality;
+        self.download_quality = ui.download_quality;
+        self.bitrate_fallback = ui.bitrate_fallback;
+        self.isrc_fallback = ui.isrc_fallback;
+        self.download_dir = ui.download_dir.clone();
+        self.folder_template = ui.folder_template.clone();
+        self.track_template = ui.track_template.clone();
+        self.save_folder_cover = ui.save_folder_cover;
+        self.save_lrc_lyrics = ui.save_lrc_lyrics;
+        self.volume = ui.volume;
+        self.replay_gain = ui.replay_gain;
+        self.gapless = ui.gapless;
+        self.crossfade_ms = ui.crossfade_ms;
+        self.eq_enabled = ui.eq_enabled;
+        self.mono_downmix = ui.mono_downmix;
+        self.eq_preset = ui.eq_preset.as_str().to_string();
+        self.eq_gains_db = ui.eq_gains_db;
+        self.eq_preamp_db = ui.eq_preamp_db;
+        self.repeat_mode = ui.repeat_mode;
+        self.shuffle = ui.shuffle;
+        self.dark_mode = ui.dark_mode;
+        self.output_device = ui.output_device.clone();
+    }
+}
+
+/// Concrete desktop [`PlatformCapabilities`] backed by `directories`.
+pub struct DesktopPlatform {
+    config_path: PathBuf,
+    cache_dir: PathBuf,
+    download_dir: PathBuf,
+}
+
+impl DesktopPlatform {
+    pub fn discover() -> Self {
+        if let Some(proj) = ProjectDirs::from("org", "OpenDeezer", "deezrs") {
+            Self {
+                config_path: proj.config_dir().join("config.json"),
+                cache_dir: proj.cache_dir().join("media"),
+                download_dir: default_music_dir(),
+            }
+        } else {
+            let base = std::env::temp_dir().join("deezrs");
+            Self {
+                config_path: base.join("config.json"),
+                cache_dir: base.join("cache"),
+                download_dir: default_music_dir(),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_paths(config_path: PathBuf, cache_dir: PathBuf, download_dir: PathBuf) -> Self {
+        Self {
+            config_path,
+            cache_dir,
+            download_dir,
+        }
+    }
+
+    pub fn load_desktop_config(&self) -> DesktopConfig {
+        let Ok(raw) = fs::read_to_string(&self.config_path) else {
+            return DesktopConfig {
+                download_dir: self.download_dir.clone(),
+                ..Default::default()
+            };
+        };
+        serde_json::from_str::<DesktopConfig>(&raw).unwrap_or_else(|err| {
+            tracing::warn!("invalid config {}: {err}; falling back to defaults", self.config_path.display());
+            DesktopConfig {
+                download_dir: self.download_dir.clone(),
+                ..Default::default()
+            }
+        })
+    }
+
+    pub fn save_desktop_config(&self, cfg: &DesktopConfig) -> Result<(), String> {
+        if let Some(parent) = self.config_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create config dir: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize config: {e}"))?;
+        let tmp_path = self.config_path.with_extension("json.tmp");
+        fs::write(&tmp_path, json.as_bytes()).map_err(|e| format!("write temp config: {e}"))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perm = fs::Permissions::from_mode(0o600);
+            fs::set_permissions(&tmp_path, perm).map_err(|e| format!("chmod config: {e}"))?;
+        }
+
+        fs::rename(&tmp_path, &self.config_path).map_err(|e| format!("commit config: {e}"))?;
+        Ok(())
+    }
+}
+
+impl PlatformCapabilities for DesktopPlatform {
+    fn default_download_dir(&self) -> PathBuf {
+        self.download_dir.clone()
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.cache_dir.clone()
+    }
+
+    fn reveal_in_folder(&self, path: &Path) {
+        let _ = spawn_reveal(path);
+    }
+
+    fn load_settings(&self) -> UiSettings {
+        self.load_desktop_config().to_ui_settings(&self.download_dir)
+    }
+
+    fn save_settings(&self, settings: &UiSettings) -> Result<(), String> {
+        let mut cfg = self.load_desktop_config();
+        cfg.update_from_ui(settings);
+        self.save_desktop_config(&cfg)
+    }
+}
+
+fn default_music_dir() -> PathBuf {
+    if let Some(user_dirs) = UserDirs::new()
+        && let Some(audio) = user_dirs.audio_dir()
+    {
+        return audio.join("deezrs");
+    }
+    if let Some(proj) = ProjectDirs::from("org", "OpenDeezer", "deezrs") {
+        return proj.data_local_dir().join("downloads");
+    }
+    std::env::temp_dir().join("deezrs_downloads")
+}
+
+fn spawn_reveal(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        if path.is_file() {
+            std::process::Command::new("open").arg("-R").arg(path).spawn()?;
+        } else {
+            let dir = if path.exists() {
+                path
+            } else {
+                path.parent().unwrap_or(path)
+            };
+            let _ = fs::create_dir_all(dir);
+            std::process::Command::new("open").arg(dir).spawn()?;
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if path.is_file() {
+            path.parent().unwrap_or(path)
+        } else {
+            let _ = fs::create_dir_all(path);
+            path
+        };
+        std::process::Command::new("xdg-open").arg(dir).spawn()?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if path.is_file() {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .spawn()?;
+        } else {
+            let _ = fs::create_dir_all(path);
+            std::process::Command::new("explorer").arg(path).spawn()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_config_defaults_to_mp3_320() {
+        let cfg = DesktopConfig::default();
+        assert_eq!(cfg.stream_quality, AudioQuality::Mp3_320);
+        assert_eq!(cfg.download_quality, DownloadQuality::Mp3_320);
+        assert!(cfg.bitrate_fallback);
+        assert!(cfg.isrc_fallback);
+        assert!(cfg.dark_mode);
+        assert_eq!(cfg.window_width, 1280.0);
+        assert_eq!(cfg.window_height, 820.0);
+    }
+
+    #[test]
+    fn desktop_platform_atomic_save_0600_and_corrupt_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "deezrs_cfg_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let cfg_path = dir.join("config.json");
+        let plat = DesktopPlatform::with_paths(
+            cfg_path.clone(),
+            dir.join("cache"),
+            dir.join("downloads"),
+        );
+
+        let mut settings = plat.load_settings();
+        assert_eq!(settings.download_quality, DownloadQuality::Mp3_320);
+        settings.arl = Some("secret_arl_token".to_string());
+        settings.stream_quality = AudioQuality::Flac;
+        settings.volume = 0.42;
+        plat.save_settings(&settings).expect("save settings");
+
+        let reloaded = plat.load_settings();
+        assert_eq!(reloaded.arl.as_deref(), Some("secret_arl_token"));
+        assert_eq!(reloaded.stream_quality, AudioQuality::Flac);
+        assert_eq!(reloaded.download_quality, DownloadQuality::Mp3_320);
+        assert!((reloaded.volume - 0.42).abs() < 1e-5);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Corrupt JSON recovers safely to defaults instead of panicking.
+        fs::write(&cfg_path, "{broken json").unwrap();
+        let fallback = plat.load_settings();
+        assert_eq!(fallback.stream_quality, AudioQuality::Mp3_320);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

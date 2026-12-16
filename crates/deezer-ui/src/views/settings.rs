@@ -1,0 +1,499 @@
+//! Account, Audio Quality, Device, Equalizer, Download Path, & Appearance Settings.
+
+use deezer_core::models::{AudioQuality, DownloadQuality};
+use gpui::{
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Styled, div, px,
+};
+
+use crate::state::{AppStore, NowPlayingTab, Route};
+use crate::theme::ThemeTokens;
+use crate::views::RootView;
+use crate::views::components::pill_button;
+use crate::views::shell::ActiveInput;
+
+pub fn render_settings(
+    active_input: ActiveInput,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let (account, settings, devices, arl_input, auth_loading) = {
+        let s = store.read(cx);
+        (
+            s.model.account.clone(),
+            s.model.settings.clone(),
+            s.model.audio_devices.clone(),
+            s.model.arl_input.clone(),
+            s.model.auth_loading,
+        )
+    };
+
+    let store_logout = store.clone();
+    let store_login = store.clone();
+    let store_arl_sync = store.clone();
+    let store_rg = store.clone();
+    let store_gap = store.clone();
+    let store_theme = store.clone();
+    let store_eq = store.clone();
+    let store_dl_open = store.clone();
+    let dl_dir = settings.download_dir.clone();
+
+    let account_card = section_card(
+        "Account & Authentication",
+        theme,
+        vec![
+            if account.logged_in {
+                let s_go_login = store.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .text_color(theme.text_primary)
+                                    .child(format!(
+                                        "{}{}",
+                                        account.name,
+                                        if account.can_hifi {
+                                            " · HiFi / Lossless"
+                                        } else if account.premium {
+                                            " · Premium"
+                                        } else {
+                                            " · Standard"
+                                        }
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_secondary)
+                                    .child(format!(
+                                        "Offer: {} · Can stream HQ: {}",
+                                        if account.offer.is_empty() {
+                                            "—"
+                                        } else {
+                                            &account.offer
+                                        },
+                                        if account.can_hq { "yes" } else { "no" }
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                pill_button("set-switch-arl", "Switch ARL", false, theme)
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        s_go_login.update(cx, |s, cx| {
+                                            s.navigate(Route::Login, cx);
+                                        });
+                                    }),
+                            )
+                            .child(
+                                pill_button("set-logout", "Log out", false, theme).on_mouse_down(
+                                    MouseButton::Left,
+                                    move |_, _, cx| {
+                                        store_logout.update(cx, |s, cx| s.logout(cx));
+                                    },
+                                ),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(px(13.0))
+                    .text_color(theme.text_secondary)
+                    .child("Guest / Offline mode — enter your Deezer ARL cookie below to unlock personal library & 320 kbps / FLAC streams.")
+                    .into_any_element()
+            },
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .id("set-arl-input")
+                        .flex_1()
+                        .px(px(12.0))
+                        .py(px(9.0))
+                        .rounded(px(8.0))
+                        .bg(theme.bg_surface)
+                        .border_1()
+                        .border_color(if active_input == ActiveInput::Arl {
+                            theme.accent
+                        } else {
+                            theme.border_subtle
+                        })
+                        .cursor_pointer()
+                        .text_size(px(13.0))
+                        .text_color(if arl_input.is_empty() {
+                            theme.text_muted
+                        } else {
+                            theme.text_primary
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, _, cx| {
+                                view.set_active_input(ActiveInput::Arl, cx);
+                            }),
+                        )
+                        .child(if arl_input.is_empty() {
+                            "Paste ARL cookie token (click here, then Cmd/Ctrl+V or type)..."
+                                .to_string()
+                        } else {
+                            mask_arl(&arl_input)
+                        }),
+                )
+                .child(
+                    pill_button(
+                        "set-arl-signin",
+                        if auth_loading {
+                            "Signing in..."
+                        } else {
+                            "Apply ARL"
+                        },
+                        true,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        let arl = store_arl_sync.read(cx).model.arl_input.clone();
+                        store_login.update(cx, |s, cx| s.login_with_arl(arl, cx));
+                    }),
+                )
+                .into_any_element(),
+        ],
+    );
+
+    let stream_qualities = [
+        (AudioQuality::Mp3_128, "MP3 128"),
+        (AudioQuality::Mp3_320, "MP3 320 (Default)"),
+        (AudioQuality::Flac, "FLAC"),
+        (AudioQuality::Flac24, "FLAC 24-bit"),
+    ];
+    let dl_qualities = [
+        (DownloadQuality::Mp3_128, "MP3 128"),
+        (DownloadQuality::Mp3_320, "MP3 320 (Default)"),
+        (DownloadQuality::Flac, "FLAC"),
+        (DownloadQuality::Flac24, "FLAC 24-bit"),
+    ];
+
+    let quality_card = section_card(
+        "Streaming & Download Quality",
+        theme,
+        vec![
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_secondary)
+                        .child("Playback quality"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .children(stream_qualities.into_iter().map(|(q, label)| {
+                            let active = settings.stream_quality == q;
+                            let s_q = store.clone();
+                            pill_button(
+                                SharedString::from(format!("set-sq-{}", q.as_str())),
+                                label,
+                                active,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                s_q.update(cx, |s, cx| s.set_stream_quality(q, cx));
+                            })
+                        })),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_secondary)
+                        .child("Default download quality"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .children(dl_qualities.into_iter().map(|(q, label)| {
+                            let active = settings.download_quality == q;
+                            let s_q = store.clone();
+                            pill_button(
+                                SharedString::from(format!("set-dq-{}", q.as_str())),
+                                label,
+                                active,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                s_q.update(cx, |s, cx| s.set_download_quality(q, cx));
+                            })
+                        })),
+                )
+                .into_any_element(),
+        ],
+    );
+
+    let crossfade_opts: &[(u32, &str)] = &[(0, "Off"), (3000, "3s"), (6000, "6s"), (10000, "10s")];
+    let audio_card = section_card(
+        "Audio Playback & Output Device",
+        theme,
+        vec![
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.0))
+                .child(
+                    pill_button(
+                        "set-rg",
+                        if settings.replay_gain {
+                            "✓ ReplayGain On"
+                        } else {
+                            "○ ReplayGain Off"
+                        },
+                        settings.replay_gain,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        store_rg.update(cx, |s, cx| {
+                            s.model.settings.replay_gain = !s.model.settings.replay_gain;
+                            let on = s.model.settings.replay_gain;
+                            s.player.set_replay_gain(on);
+                            s.persist_settings();
+                            cx.notify();
+                        });
+                    }),
+                )
+                .child(
+                    pill_button(
+                        "set-gapless",
+                        if settings.gapless {
+                            "✓ Gapless On"
+                        } else {
+                            "○ Gapless Off"
+                        },
+                        settings.gapless,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        store_gap.update(cx, |s, cx| {
+                            s.model.settings.gapless = !s.model.settings.gapless;
+                            let on = s.model.settings.gapless;
+                            s.player.set_gapless(on);
+                            s.persist_settings();
+                            cx.notify();
+                        });
+                    }),
+                )
+                .child(
+                    pill_button("set-open-eq", "Open 10-band EQ & Sleep Timer", false, theme)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            store_eq.update(cx, |s, cx| {
+                                s.toggle_queue_overlay(NowPlayingTab::Equalizer, cx);
+                            });
+                        }),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_secondary)
+                        .child("Crossfade:"),
+                )
+                .children(crossfade_opts.iter().map(|&(ms, label)| {
+                    let active = settings.crossfade_ms == ms;
+                    let s_cf = store.clone();
+                    pill_button(
+                        SharedString::from(format!("set-cf-{ms}")),
+                        label,
+                        active,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        s_cf.update(cx, |s, cx| {
+                            s.model.settings.crossfade_ms = ms;
+                            s.player.set_crossfade_ms(ms);
+                            s.persist_settings();
+                            cx.notify();
+                        });
+                    })
+                }))
+                .into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_secondary)
+                        .child("Output device"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .child({
+                            let s_def = store.clone();
+                            pill_button(
+                                "set-dev-default",
+                                "System Default",
+                                settings.output_device.is_none(),
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                s_def.update(cx, |s, cx| s.set_output_device(None, cx));
+                            })
+                        })
+                        .children(devices.into_iter().enumerate().map(|(i, dev)| {
+                            let active = settings.output_device.as_deref() == Some(&dev.id);
+                            let id = dev.id.clone();
+                            let s_d = store.clone();
+                            pill_button(
+                                SharedString::from(format!("set-dev-{i}")),
+                                dev.name,
+                                active,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                s_d.update(cx, |s, cx| s.set_output_device(Some(id.clone()), cx));
+                            })
+                        })),
+                )
+                .into_any_element(),
+        ],
+    );
+
+    let storage_appearance_card = section_card(
+        "Storage & Appearance",
+        theme,
+        vec![
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.text_secondary)
+                        .child(format!("Downloads folder: {}", dl_dir.display())),
+                )
+                .child(
+                    pill_button("set-open-dl-dir", "Open folder", false, theme).on_mouse_down(
+                        MouseButton::Left,
+                        move |_, _, cx| {
+                            store_dl_open.read(cx).platform.reveal_in_folder(&dl_dir);
+                        },
+                    ),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.text_secondary)
+                        .child("Theme:"),
+                )
+                .child(
+                    pill_button(
+                        "set-theme-toggle",
+                        if settings.dark_mode {
+                            "Official Dark Mode"
+                        } else {
+                            "Light Mode"
+                        },
+                        settings.dark_mode,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        store_theme.update(cx, |s, cx| {
+                            s.model.settings.dark_mode = !s.model.settings.dark_mode;
+                            s.persist_settings();
+                            cx.notify();
+                        });
+                    }),
+                )
+                .into_any_element(),
+        ],
+    );
+
+    div()
+        .w_full()
+        .p(px(24.0))
+        .flex()
+        .flex_col()
+        .gap(px(20.0))
+        .child(
+            div()
+                .text_size(px(24.0))
+                .text_color(theme.text_primary)
+                .child("Settings"),
+        )
+        .child(account_card)
+        .child(quality_card)
+        .child(audio_card)
+        .child(storage_appearance_card)
+        .into_any_element()
+}
+
+fn section_card(
+    title: &'static str,
+    theme: &ThemeTokens,
+    children: Vec<AnyElement>,
+) -> AnyElement {
+    div()
+        .p(px(18.0))
+        .rounded(px(12.0))
+        .bg(theme.bg_surface)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .text_size(px(15.0))
+                .text_color(theme.text_primary)
+                .child(title),
+        )
+        .children(children)
+        .into_any_element()
+}
+
+fn mask_arl(arl: &str) -> String {
+    let len = arl.len();
+    if len <= 12 {
+        "*".repeat(len)
+    } else {
+        format!("{}...{} ({} chars)", &arl[..6], &arl[len - 4..], len)
+    }
+}

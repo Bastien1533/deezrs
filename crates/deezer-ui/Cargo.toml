@@ -1,0 +1,14 @@
+[package]
+name = "deezer-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Platform-agnostic responsive GPUI component library and views for OpenDeezer (deezrs)"
+
+[dependencies]
+deezer-audio = { path = "../deezer-audio" }
+deezer-core = { path = "../deezer-core" }
+gpui.workspace = true
+tokio.workspace = true
+tracing.workspace = true

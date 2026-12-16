@@ -1,0 +1,1335 @@
+//! Persistent 3-zone official-Deezer shell (`RootView`) + Responsive Compact mode
+//! + Overlays (`RecentSearches`, `SoundPopover`, `TrackContextMenu`, `QueueOverlay`).
+
+use deezer_core::models::Track;
+use gpui::{
+    AnyElement, ClipboardEntry, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
+};
+
+use crate::layout::Breakpoint;
+use crate::state::{AppStore, OverlayState, Route};
+use crate::theme::{ThemeTokens, quality_badge};
+use crate::views::components::{cover_box, icon_button, pill_button};
+use crate::views::{
+    artist, detail, downloads, home, library, login, player_bar, queue_overlay, search, settings,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveInput {
+    #[default]
+    None,
+    Search,
+    DetailFilter,
+    NewPlaylist,
+    Arl,
+    FolderTemplate,
+    TrackTemplate,
+}
+
+pub struct RootView {
+    pub store: Entity<AppStore>,
+    pub focus_handle: FocusHandle,
+    active_input: ActiveInput,
+}
+
+impl RootView {
+    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        Self {
+            store,
+            focus_handle,
+            active_input: ActiveInput::None,
+        }
+    }
+
+    pub fn active_input(&self) -> ActiveInput {
+        self.active_input
+    }
+
+    pub fn set_active_input(&mut self, target: ActiveInput, cx: &mut Context<Self>) {
+        self.active_input = target;
+        if target == ActiveInput::Search {
+            self.store.update(cx, |s, cx| {
+                if !s.model.recent_searches.is_empty() && s.model.search_query.is_empty() {
+                    s.model.overlay = OverlayState::RecentSearches;
+                }
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn apply_text_delta(&mut self, inserted: Option<&str>, backspace: bool, cx: &mut Context<Self>) {
+        let target = self.active_input;
+        if target == ActiveInput::None {
+            return;
+        }
+        self.store.update(cx, |s, cx| {
+            let buf: &mut String = match target {
+                ActiveInput::None => return,
+                ActiveInput::Search => &mut s.model.search_query,
+                ActiveInput::DetailFilter => &mut s.model.detail_filter,
+                ActiveInput::NewPlaylist => &mut s.model.new_playlist_title,
+                ActiveInput::Arl => &mut s.model.arl_input,
+                ActiveInput::FolderTemplate => &mut s.model.settings.folder_template,
+                ActiveInput::TrackTemplate => &mut s.model.settings.track_template,
+            };
+            if backspace {
+                buf.pop();
+            } else if let Some(text) = inserted {
+                let cleaned = text.replace(['\r', '\n'], "");
+                buf.push_str(&cleaned);
+            }
+            if matches!(
+                target,
+                ActiveInput::FolderTemplate | ActiveInput::TrackTemplate
+            ) {
+                s.persist_settings();
+            }
+            cx.notify();
+        });
+    }
+
+    fn submit_active_input(&mut self, cx: &mut Context<Self>) {
+        match self.active_input {
+            ActiveInput::Search => {
+                let q = self.store.read(cx).model.search_query.clone();
+                if !q.trim().is_empty() {
+                    self.store.update(cx, |s, cx| {
+                        s.model.overlay = OverlayState::None;
+                        s.submit_search(q, cx);
+                    });
+                }
+            }
+            ActiveInput::Arl => {
+                let arl = self.store.read(cx).model.arl_input.clone();
+                if !arl.trim().is_empty() {
+                    self.store.update(cx, |s, cx| s.login_with_arl(arl, cx));
+                }
+            }
+            ActiveInput::NewPlaylist => {
+                let title = self.store.read(cx).model.new_playlist_title.clone();
+                if !title.trim().is_empty() {
+                    self.store.update(cx, |s, cx| s.create_playlist(title, cx));
+                }
+            }
+            ActiveInput::FolderTemplate | ActiveInput::TrackTemplate => {
+                self.store.update(cx, |s, cx| {
+                    s.rebuild_downloader(cx);
+                    s.persist_settings();
+                });
+                self.active_input = ActiveInput::None;
+                cx.notify();
+            }
+            ActiveInput::DetailFilter | ActiveInput::None => {}
+        }
+    }
+
+    fn on_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &event.keystroke;
+        let cmd_or_ctrl = ks.modifiers.platform || ks.modifiers.control;
+
+        // Paste into active text field (Cmd+V / Ctrl+V)
+        if cmd_or_ctrl && ks.key.eq_ignore_ascii_case("v") && self.active_input != ActiveInput::None
+        {
+            if let Some(item) = cx.read_from_clipboard() {
+                let pasted: String = item
+                    .entries
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        ClipboardEntry::String(s) => Some(s.text),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                if !pasted.is_empty() {
+                    self.apply_text_delta(Some(&pasted), false, cx);
+                }
+            }
+            return;
+        }
+
+        match ks.key.as_str() {
+            "escape" => {
+                self.active_input = ActiveInput::None;
+                self.store.update(cx, |s, cx| {
+                    s.model.overlay = OverlayState::None;
+                    cx.notify();
+                });
+                return;
+            }
+            "enter" | "return" => {
+                self.submit_active_input(cx);
+                return;
+            }
+            "backspace" => {
+                if self.active_input != ActiveInput::None {
+                    self.apply_text_delta(None, true, cx);
+                }
+                return;
+            }
+            "space" if self.active_input == ActiveInput::None => {
+                self.store.update(cx, |s, cx| s.toggle_play_pause(cx));
+                return;
+            }
+            _ => {}
+        }
+
+        if self.active_input != ActiveInput::None && !cmd_or_ctrl && !ks.modifiers.alt {
+            if let Some(ch) = ks.key_char.as_deref() {
+                if !ch.is_empty() && !ch.chars().all(char::is_control) {
+                    self.apply_text_delta(Some(ch), false, cx);
+                }
+            } else if ks.key == "space" {
+                self.apply_text_delta(Some(" "), false, cx);
+            } else if ks.key.chars().count() == 1 {
+                let s = ks.key.clone();
+                self.apply_text_delta(Some(&s), false, cx);
+            }
+        }
+    }
+}
+
+impl Render for RootView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let width_px = f32::from(viewport.width).max(320.0);
+        let bp = Breakpoint::from_width(width_px);
+
+        let (
+            theme_mode,
+            route,
+            can_back,
+            can_fwd,
+            sidebar_collapsed,
+            overlay,
+            account,
+            search_query,
+            recent_searches,
+            playlists,
+            active_dl,
+            banner,
+            safe_area,
+        ) = {
+            let s = self.store.read(cx);
+            let active_dl = s.model.downloads.iter().filter(|d| !d.finished).count();
+            (
+                s.model.theme_mode(),
+                s.model.nav.current().clone(),
+                s.model.nav.can_back(),
+                s.model.nav.can_forward(),
+                s.model.sidebar_collapsed,
+                s.model.overlay.clone(),
+                s.model.account.clone(),
+                s.model.search_query.clone(),
+                s.model.recent_searches.clone(),
+                s.model.user_playlists.clone(),
+                active_dl,
+                s.model.status_banner.clone(),
+                s.model.safe_area,
+            )
+        };
+
+        let theme = ThemeTokens::for_mode(theme_mode);
+        let active_input = self.active_input;
+        let store = self.store.clone();
+
+        let owns_virtual_scroll = matches!(
+            route,
+            Route::AlbumDetail(_)
+                | Route::PlaylistDetail(_)
+                | Route::FavouriteTracks
+                | Route::Downloads
+        );
+        let main_body = render_route_body(bp, &route, active_input, &theme, &store, cx);
+
+        let mut shell = div()
+            .id("deezrs-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .w_full()
+            .h_full()
+            .relative()
+            .bg(theme.bg_canvas)
+            .text_color(theme.text_primary)
+            .flex()
+            .flex_col()
+            .pt(px(safe_area.top));
+
+        if route == Route::Login {
+            shell = shell.child(div().flex_1().min_h(px(0.0)).child(main_body));
+        } else if matches!(bp, Breakpoint::Compact) {
+            // Compact (<720px) responsive layout: header + scrollable content + mini player + 5-tab bar
+            shell = shell
+                .child(render_top_header(
+                    bp,
+                    &theme,
+                    &store,
+                    active_input,
+                    &search_query,
+                    &account.name,
+                    account.can_hifi,
+                    banner.as_deref(),
+                    cx,
+                ))
+                .child(if owns_virtual_scroll {
+                    div()
+                        .id("compact-scroll")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_hidden()
+                        .child(main_body)
+                } else {
+                    div()
+                        .id("compact-scroll")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .child(main_body)
+                })
+                .child(player_bar::render_player_bar(
+                    bp, width_px, &theme, &store, cx,
+                ))
+                .child(render_compact_tab_bar(&route, active_dl, safe_area.bottom, &theme, &store));
+        } else {
+            // Expanded / Medium 3-zone official Deezer shell:
+            // Left Sidebar + (Top Search Header + Scrollable Content) above Bottom PlayerBar
+            let show_sidebar_labels = bp == Breakpoint::Expanded && !sidebar_collapsed;
+            let sidebar = render_sidebar(
+                show_sidebar_labels,
+                &route,
+                can_back,
+                can_fwd,
+                &playlists,
+                active_dl,
+                &theme,
+                &store,
+                cx,
+            );
+
+            let right_pane = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .flex()
+                .flex_col()
+                .child(render_top_header(
+                    bp,
+                    &theme,
+                    &store,
+                    active_input,
+                    &search_query,
+                    &account.name,
+                    account.can_hifi,
+                    banner.as_deref(),
+                    cx,
+                ))
+                .child(if owns_virtual_scroll {
+                    div()
+                        .id("main-content-scroll")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_hidden()
+                        .child(main_body)
+                } else {
+                    div()
+                        .id("main-content-scroll")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .child(main_body)
+                });
+
+            shell = shell
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .flex()
+                        .child(sidebar)
+                        .child(right_pane),
+                )
+                .child(player_bar::render_player_bar(
+                    bp, width_px, &theme, &store, cx,
+                ));
+        }
+
+        // Floating overlays / popovers
+        match overlay {
+            OverlayState::None => {}
+            OverlayState::RecentSearches => {
+                if !recent_searches.is_empty() {
+                    shell = shell.child(render_recent_searches_dropdown(
+                        bp,
+                        sidebar_collapsed,
+                        &recent_searches,
+                        &theme,
+                        &store,
+                    ));
+                }
+            }
+            OverlayState::SoundPopover => {
+                shell = shell.child(
+                    div()
+                        .absolute()
+                        .right(px(18.0))
+                        .bottom(px(86.0))
+                        .child(player_bar::render_sound_popover(&theme, &store, cx)),
+                );
+            }
+            OverlayState::TrackContextMenu(track) => {
+                shell = shell.child(render_track_context_menu(&track, &theme, &store));
+            }
+            OverlayState::QueueOverlay(tab) => {
+                shell = shell.child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(76.0))
+                        .bg(theme.bg_canvas)
+                        .child(queue_overlay::render_queue_overlay(
+                            bp, tab, &theme, &store, cx,
+                        )),
+                );
+            }
+        }
+
+        shell
+    }
+}
+
+fn render_route_body(
+    bp: Breakpoint,
+    route: &Route,
+    active_input: ActiveInput,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    match route {
+        Route::Login => login::render_login(active_input, theme, store, cx),
+        Route::Home => home::render_home(bp, false, theme, store, cx),
+        Route::Explore => home::render_home(bp, true, theme, store, cx),
+        Route::Search => search::render_search(theme, store, cx),
+        Route::FavouriteTracks => detail::render_favorites_detail(
+            theme,
+            store,
+            cx,
+            |view, cx| view.set_active_input(ActiveInput::DetailFilter, cx),
+        ),
+        Route::Playlists => library::render_playlists_grid(
+            theme,
+            store,
+            cx,
+            |view, cx| view.set_active_input(ActiveInput::NewPlaylist, cx),
+        ),
+        Route::Albums => library::render_albums_grid(theme, store, cx),
+        Route::Artists => library::render_artists_grid(theme, store, cx),
+        Route::Podcasts => library::render_podcasts_view(theme, store, cx),
+        Route::Downloads => downloads::render_downloads(active_input, theme, store, cx),
+        Route::AlbumDetail(_) => detail::render_album_detail(theme, store, cx),
+        Route::PlaylistDetail(_) => detail::render_playlist_detail(
+            theme,
+            store,
+            cx,
+            |view, cx| view.set_active_input(ActiveInput::DetailFilter, cx),
+        ),
+        Route::ArtistDetail(_) => artist::render_artist_page(bp, theme, store, cx),
+        Route::Settings => settings::render_settings(active_input, theme, store, cx),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_sidebar(
+    show_labels: bool,
+    route: &Route,
+    can_back: bool,
+    can_fwd: bool,
+    playlists: &[deezer_core::models::Playlist],
+    active_dl: usize,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let width = if show_labels { 224.0 } else { 72.0 };
+    let store_back = store.clone();
+    let store_fwd = store.clone();
+    let store_collapse = store.clone();
+    let store_new_pl = store.clone();
+
+    let nav_item = |id: &'static str, icon: &'static str, label: &'static str, target: Route, badge: Option<usize>| {
+        let active = *route == target;
+        let s_nav = store.clone();
+        let target_clone = target.clone();
+        div()
+            .id(id)
+            .h(px(36.0))
+            .px(px(12.0))
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .bg(if active {
+                theme.bg_surface
+            } else {
+                gpui::transparent_black().into()
+            })
+            .hover(|s| s.bg(theme.bg_hover))
+            .flex()
+            .items_center()
+            .justify_between()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                s_nav.update(cx, |s, cx| s.navigate(target_clone.clone(), cx));
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .text_color(if active { theme.accent } else { theme.text_secondary })
+                            .child(icon),
+                    )
+                    .when(show_labels, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(if active {
+                                    theme.text_primary
+                                } else {
+                                    theme.text_secondary
+                                })
+                                .child(label),
+                        )
+                    }),
+            )
+            .when_some(badge.filter(|&n| n > 0), |d, n| {
+                d.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(999.0))
+                        .bg(theme.accent)
+                        .text_size(px(10.0))
+                        .text_color(theme.text_on_accent)
+                        .child(n.to_string()),
+                )
+            })
+    };
+
+    div()
+        .w(px(width))
+        .h_full()
+        .flex_none()
+        .bg(theme.bg_chrome)
+        .border_r_1()
+        .border_color(theme.border_subtle)
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        // Header: Deezer logo + collapse + < > history arrows
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(4.0))
+                .child(
+                    div()
+                        .id("sidebar-brand")
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            store_collapse.update(cx, |s, cx| {
+                                s.model.sidebar_collapsed = !s.model.sidebar_collapsed;
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded(px(6.0))
+                                .bg(theme.accent_violet)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(13.0))
+                                .text_color(theme.text_primary)
+                                .child("♥"),
+                        )
+                        .when(show_labels, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(18.0))
+                                    .text_color(theme.text_primary)
+                                    .child("deezer"),
+                            )
+                        }),
+                )
+                .when(show_labels, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(
+                                icon_button("nav-back", "‹", 26.0, can_back, theme).on_mouse_down(
+                                    MouseButton::Left,
+                                    move |_, _, cx| {
+                                        store_back.update(cx, |s, cx| s.go_back(cx));
+                                    },
+                                ),
+                            )
+                            .child(
+                                icon_button("nav-fwd", "›", 26.0, can_fwd, theme).on_mouse_down(
+                                    MouseButton::Left,
+                                    move |_, _, cx| {
+                                        store_fwd.update(cx, |s, cx| s.go_forward(cx));
+                                    },
+                                ),
+                            ),
+                    )
+                }),
+        )
+        // Primary navigation
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(nav_item("nav-home", "⌂", "Home", Route::Home, None))
+                .child(nav_item("nav-explore", "◉", "Explore", Route::Explore, None))
+                .child(nav_item(
+                    "nav-favs",
+                    "♥",
+                    "Favourite tracks",
+                    Route::FavouriteTracks,
+                    None,
+                )),
+        )
+        // Library section
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .when(show_labels, |d| {
+                    d.child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(4.0))
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child("LIBRARY"),
+                    )
+                })
+                .child(nav_item("nav-playlists", "♫", "Playlists", Route::Playlists, None))
+                .child(nav_item("nav-albums", "◔", "Albums", Route::Albums, None))
+                .child(nav_item("nav-artists", "★", "Artists", Route::Artists, None))
+                .child(nav_item("nav-podcasts", "🎙", "Podcasts", Route::Podcasts, None))
+                .child(nav_item(
+                    "nav-downloads",
+                    "↓",
+                    "Downloads",
+                    Route::Downloads,
+                    Some(active_dl),
+                )),
+        )
+        // Scrollable Playlists list with + create button
+        .when(show_labels, |d| {
+            d.child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .border_t_1()
+                    .border_color(theme.border_subtle)
+                    .pt(px(10.0))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_secondary)
+                                    .child("Playlists"),
+                            )
+                            .child(
+                                icon_button("sidebar-new-pl", "+", 24.0, false, theme)
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        store_new_pl.update(cx, |s, cx| {
+                                            s.model.show_new_playlist_input = true;
+                                            s.navigate(Route::Playlists, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-playlists-scroll")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .children(playlists.iter().enumerate().map(|(i, pl)| {
+                                let is_cur = *route == Route::PlaylistDetail(pl.id.clone());
+                                let pl_clone = pl.clone();
+                                let s_pl = store.clone();
+                                div()
+                                    .id(SharedString::from(format!("side-pl-{i}")))
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .bg(if is_cur {
+                                        theme.bg_surface
+                                    } else {
+                                        gpui::transparent_black().into()
+                                    })
+                                    .hover(|s| s.bg(theme.bg_hover))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let p = pl_clone.clone();
+                                        s_pl.update(cx, |s, cx| s.open_playlist(p, cx));
+                                    })
+                                    .child(cover_box(
+                                        &pl.artwork_url,
+                                        28.0,
+                                        4.0,
+                                        &pl.name,
+                                        theme,
+                                        store,
+                                        cx,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_size(px(12.0))
+                                            .text_color(if is_cur {
+                                                theme.accent
+                                            } else {
+                                                theme.text_secondary
+                                            })
+                                            .child(pl.name.clone()),
+                                    )
+                            })),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_top_header(
+    bp: Breakpoint,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    active_input: ActiveInput,
+    search_query: &str,
+    account_name: &str,
+    is_lossless: bool,
+    banner: Option<&str>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let store_clear = store.clone();
+    let store_submit = store.clone();
+    let store_settings = store.clone();
+    let store_dl = store.clone();
+    let q_clone = search_query.to_string();
+
+    let search_focused = active_input == ActiveInput::Search;
+
+    div()
+        .h(px(56.0))
+        .w_full()
+        .flex_none()
+        .px(px(20.0))
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        // Global pill search box matching official Deezer desktop
+        .child(
+            div()
+                .id("top-search-pill")
+                .w(px(if matches!(bp, Breakpoint::Compact) { 220.0 } else { 360.0 }))
+                .h(px(36.0))
+                .px(px(14.0))
+                .rounded(px(18.0))
+                .bg(theme.bg_surface)
+                .border_1()
+                .border_color(if search_focused {
+                    theme.accent
+                } else {
+                    theme.border_subtle
+                })
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| {
+                        view.set_active_input(ActiveInput::Search, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.text_muted)
+                                .child("🔍"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(13.0))
+                                .text_color(if search_query.is_empty() {
+                                    theme.text_muted
+                                } else {
+                                    theme.text_primary
+                                })
+                                .child(if search_query.is_empty() {
+                                    "Artists, tracks, podcasts...".to_string()
+                                } else {
+                                    search_query.to_string()
+                                }),
+                        ),
+                )
+                .when(!search_query.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                icon_button("top-search-go", "↵", 22.0, true, theme).on_mouse_down(
+                                    MouseButton::Left,
+                                    move |_, _, cx| {
+                                        let q = q_clone.clone();
+                                        store_submit.update(cx, |s, cx| {
+                                            s.model.overlay = OverlayState::None;
+                                            s.submit_search(q, cx);
+                                        });
+                                    },
+                                ),
+                            )
+                            .child(
+                                icon_button("top-search-clear", "✕", 22.0, false, theme)
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        store_clear.update(cx, |s, cx| {
+                                            s.model.search_query.clear();
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    )
+                }),
+        )
+        // Right side: optional status banner + quality + Settings/Profile pill
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .when_some(banner, |d, msg| {
+                    d.child(
+                        div()
+                            .max_w(px(300.0))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(999.0))
+                            .bg(theme.bg_surface)
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .truncate()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_secondary)
+                            .child(msg.to_string()),
+                    )
+                })
+                .when(is_lossless && !matches!(bp, Breakpoint::Compact), |d| {
+                    d.child(quality_badge(theme, "HiFi", true))
+                })
+                .when(!matches!(bp, Breakpoint::Compact), |d| {
+                    d.child(
+                        icon_button("top-dl-btn", "↓", 30.0, false, theme).on_mouse_down(
+                            MouseButton::Left,
+                            move |_, _, cx| {
+                                store_dl.update(cx, |s, cx| s.navigate(Route::Downloads, cx));
+                            },
+                        ),
+                    )
+                })
+                .child(
+                    pill_button(
+                        "top-profile-settings",
+                        if account_name.is_empty() {
+                            "⚙ Settings".to_string()
+                        } else {
+                            format!("⚙ {account_name}")
+                        },
+                        false,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        store_settings.update(cx, |s, cx| s.navigate(Route::Settings, cx));
+                    }),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_compact_tab_bar(
+    route: &Route,
+    active_dl: usize,
+    bottom_inset: f32,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+) -> AnyElement {
+    let tabs = [
+        ("tab-home", "⌂", "Home", Route::Home),
+        ("tab-search", "🔍", "Search", Route::Search),
+        ("tab-lib", "♫", "Library", Route::Playlists),
+        ("tab-dl", "↓", "Downloads", Route::Downloads),
+        ("tab-set", "⚙", "Settings", Route::Settings),
+    ];
+
+    div()
+        .w_full()
+        .flex_none()
+        .bg(theme.bg_chrome)
+        .border_t_1()
+        .border_color(theme.border_subtle)
+        .pb(px(bottom_inset))
+        .flex()
+        .items_center()
+        .justify_around()
+        .children(tabs.into_iter().map(|(id, icon, label, target)| {
+            let active = *route == target;
+            let s_tab = store.clone();
+            let t = target.clone();
+            div()
+                .id(id)
+                .min_w(px(56.0))
+                .min_h(px(48.0))
+                .py(px(6.0))
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.0))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    s_tab.update(cx, |s, cx| s.navigate(t.clone(), cx));
+                })
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .text_color(if active { theme.accent } else { theme.text_secondary })
+                        .child(if target == Route::Downloads && active_dl > 0 {
+                            format!("{icon}({active_dl})")
+                        } else {
+                            icon.to_string()
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(if active { theme.accent } else { theme.text_muted })
+                        .child(label),
+                )
+        }))
+        .into_any_element()
+}
+
+fn render_recent_searches_dropdown(
+    bp: Breakpoint,
+    sidebar_collapsed: bool,
+    recent: &[String],
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+) -> AnyElement {
+    let left_px = if matches!(bp, Breakpoint::Compact) {
+        20.0
+    } else if bp == Breakpoint::Expanded && !sidebar_collapsed {
+        244.0
+    } else {
+        92.0
+    };
+    let s_close = store.clone();
+    let s_clear = store.clone();
+
+    div()
+        .absolute()
+        .top(px(54.0))
+        .left(px(left_px))
+        .w(px(340.0))
+        .p(px(12.0))
+        .rounded(px(12.0))
+        .bg(theme.bg_surface)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_muted)
+                        .child("Recent searches"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            icon_button("rs-clear", "Clear", 22.0, false, theme).on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    s_clear.update(cx, |s, cx| {
+                                        s.model.recent_searches.clear();
+                                        s.model.overlay = OverlayState::None;
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
+                        .child(
+                            icon_button("rs-close", "✕", 22.0, false, theme).on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    s_close.update(cx, |s, cx| {
+                                        s.model.overlay = OverlayState::None;
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        ),
+                ),
+        )
+        .children(recent.iter().enumerate().map(|(i, q)| {
+            let query = q.clone();
+            let s_go = store.clone();
+            div()
+                .id(SharedString::from(format!("rs-item-{i}")))
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.bg_hover))
+                .text_size(px(13.0))
+                .text_color(theme.text_primary)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let qq = query.clone();
+                    s_go.update(cx, |s, cx| {
+                        s.model.overlay = OverlayState::None;
+                        s.submit_search(qq, cx);
+                    });
+                })
+                .child(q.clone())
+        }))
+        .into_any_element()
+}
+
+fn render_track_context_menu(
+    track: &Track,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+) -> AnyElement {
+    let t_play = track.clone();
+    let t_next = track.clone();
+    let t_append = track.clone();
+    let t_mix_id = track.id.clone();
+    let t_mix_title = track.name.clone();
+    let t_fav = track.clone();
+    let t_dl = track.clone();
+    let album_id = track.album_id.clone();
+    let album_title = track.album_name.clone();
+    let album_cover = track.artwork_url.clone();
+    let artist_id = track
+        .artists
+        .first()
+        .map(|a| a.id.clone())
+        .unwrap_or_default();
+
+    let s_bg = store.clone();
+    let s_close = store.clone();
+    let s_play = store.clone();
+    let s_next = store.clone();
+    let s_append = store.clone();
+    let s_mix = store.clone();
+    let s_fav = store.clone();
+    let s_dl = store.clone();
+    let s_alb = store.clone();
+    let s_art = store.clone();
+
+    let ctx_row = |id: &'static str, label: &'static str, on_click: Box<dyn Fn(&mut gpui::App) + 'static>| {
+        div()
+            .id(id)
+            .px(px(12.0))
+            .py(px(9.0))
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.bg_hover))
+            .text_size(px(13.0))
+            .text_color(theme.text_primary)
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| on_click(cx))
+            .child(label)
+    };
+
+    div()
+        .id("track-ctx-backdrop")
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            s_bg.update(cx, |s, cx| {
+                s.model.overlay = OverlayState::None;
+                cx.notify();
+            });
+        })
+        .child(
+            div()
+                .id("track-ctx-card")
+                .w(px(300.0))
+                .p(px(14.0))
+                .rounded(px(12.0))
+                .bg(theme.bg_surface)
+                .border_1()
+                .border_color(theme.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    div()
+                        .pb(px(8.0))
+                        .mb(px(4.0))
+                        .border_b_1()
+                        .border_color(theme.border_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_w(px(0.0))
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .w(px(36.0))
+                                        .h(px(36.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.bg_surface)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(14.0))
+                                        .text_color(theme.accent)
+                                        .child("♪"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(13.0))
+                                                .text_color(theme.text_primary)
+                                                .child(track.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(11.0))
+                                                .text_color(theme.text_secondary)
+                                                .child(track.artist_line()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            icon_button("ctx-close", "✕", 26.0, false, theme).on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    s_close.update(cx, |s, cx| {
+                                        s.model.overlay = OverlayState::None;
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        ),
+                )
+                .child(ctx_row(
+                    "ctx-play",
+                    "▶ Play now",
+                    Box::new(move |cx| {
+                        let t = t_play.clone();
+                        s_play.update(cx, |s, cx| {
+                            s.model.overlay = OverlayState::None;
+                            s.play_single_track(t, "Track menu", cx);
+                        });
+                    }),
+                ))
+                .child(ctx_row(
+                    "ctx-next",
+                    "⏭ Listen next",
+                    Box::new(move |cx| {
+                        let t = t_next.clone();
+                        s_next.update(cx, |s, cx| {
+                            s.model.overlay = OverlayState::None;
+                            s.add_next_in_queue(t, cx);
+                        });
+                    }),
+                ))
+                .child(ctx_row(
+                    "ctx-queue",
+                    "＋ Add to queue",
+                    Box::new(move |cx| {
+                        let t = t_append.clone();
+                        s_append.update(cx, |s, cx| {
+                            s.model.overlay = OverlayState::None;
+                            s.append_to_queue(t, cx);
+                        });
+                    }),
+                ))
+                .child(ctx_row(
+                    "ctx-mix",
+                    "✦ Launch Track mix",
+                    Box::new(move |cx| {
+                        let id = t_mix_id.clone();
+                        let title = t_mix_title.clone();
+                        s_mix.update(cx, |s, cx| {
+                            s.model.overlay = OverlayState::None;
+                            s.start_track_mix(id, title, cx);
+                        });
+                    }),
+                ))
+                .child(ctx_row(
+                    "ctx-fav",
+                    "♥ Toggle Favourite",
+                    Box::new(move |cx| {
+                        let t = t_fav.clone();
+                        s_fav.update(cx, |s, cx| {
+                            s.model.overlay = OverlayState::None;
+                            s.toggle_favorite(t, cx);
+                        });
+                    }),
+                ))
+                .child(ctx_row(
+                    "ctx-dl",
+                    "↓ Download track (MP3 320 / setting)",
+                    Box::new(move |cx| {
+                        let t = t_dl.clone();
+                        s_dl.update(cx, |s, cx| {
+                            s.model.overlay = OverlayState::None;
+                            s.download_track(t, cx);
+                        });
+                    }),
+                ))
+                .when(!album_id.is_empty(), |d| {
+                    d.child(ctx_row(
+                        "ctx-alb",
+                        "◔ Go to album",
+                        Box::new(move |cx| {
+                            let alb = deezer_core::models::Album {
+                                id: album_id.clone(),
+                                name: album_title.clone(),
+                                artwork_url: album_cover.clone(),
+                                ..Default::default()
+                            };
+                            s_alb.update(cx, |s, cx| {
+                                s.model.overlay = OverlayState::None;
+                                s.open_album(alb, cx);
+                            });
+                        }),
+                    ))
+                })
+                .when(!artist_id.is_empty(), |d| {
+                    d.child(ctx_row(
+                        "ctx-art",
+                        "★ Go to artist",
+                        Box::new(move |cx| {
+                            let id = artist_id.clone();
+                            s_art.update(cx, |s, cx| {
+                                s.model.overlay = OverlayState::None;
+                                s.open_artist(id, cx);
+                            });
+                        }),
+                    ))
+                }),
+        )
+        .into_any_element()
+}
+
+trait ShellCondExt: Sized {
+    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if cond { f(self) } else { self }
+    }
+    fn when_some<T>(self, opt: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
+        match opt {
+            Some(v) => f(self, v),
+            None => self,
+        }
+    }
+}
+
+impl ShellCondExt for gpui::Div {}
+impl ShellCondExt for gpui::Stateful<gpui::Div> {}

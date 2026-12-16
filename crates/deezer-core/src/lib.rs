@@ -24,7 +24,8 @@ pub use error::{DeezerError, Result};
 pub use models::{
     Account, Album, Artist, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, Episode,
     FileSizes, LyricLine, Lyrics, MediaFormat, Playlist, Podcast, PrepareStreamOptions, Profile,
-    SearchResults, StreamPlan, Track, build_format_chain, replay_gain_string,
+    SearchResults, StreamPlan, Track, build_format_chain, cover_url_from_md5,
+    picture_url_from_md5, replay_gain_string,
 };
 pub use queue::{PlayQueue, RepeatMode};
 pub use tagger::{

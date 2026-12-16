@@ -22,8 +22,8 @@ use crate::error::{DeezerError, Result};
 use crate::models::{
     Account, Album, Artist, ArtistInfo, ArtistPage, AudioQuality, Chart, Episode, FileSizes,
     LyricLine, Lyrics, MediaFormat, Playlist, Podcast, PrepareStreamOptions, Profile,
-    SearchResults, StreamPlan, Track, build_format_chain, cover_url_from_md5, track_id_of,
-    year_from_date,
+    SearchResults, StreamPlan, Track, build_format_chain, cover_url_from_md5,
+    picture_url_from_md5, track_id_of, year_from_date,
 };
 
 pub const DEFAULT_GW_URL: &str = "https://www.deezer.com/ajax/gw-light.php";
@@ -119,6 +119,29 @@ impl DeezerClient {
     /// Expose the shared `reqwest::Client` (rustls-tls) for CDN/artwork transfers.
     pub fn http_client(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// Fetch raw bytes (e.g., cover artwork) over the shared pure-Rust `rustls` client.
+    pub async fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>> {
+        if url.trim().is_empty() {
+            return Err(DeezerError::InvalidInput("empty URL".into()));
+        }
+        let resp = self
+            .http
+            .get(url)
+            .header(USER_AGENT, DEFAULT_USER_AGENT)
+            .send()
+            .await
+            .map_err(DeezerError::from_reqwest)?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(DeezerError::from_reqwest)?;
+        if !status.is_success() {
+            return Err(DeezerError::Http {
+                status: status.as_u16(),
+                detail: format!("GET {url} returned HTTP {}", status.as_u16()),
+            });
+        }
+        Ok(bytes.to_vec())
     }
 
     /// Configured preferred quality (defaults to [`AudioQuality::Mp3_320`]).
@@ -860,12 +883,20 @@ impl DeezerClient {
             let count = arr.len();
             for p in arr {
                 let pic = value_to_string(p.get("PLAYLIST_PICTURE"));
+                let pic_type = value_to_string(p.get("PICTURE_TYPE"));
+                let kind = if !pic_type.is_empty() {
+                    pic_type.as_str()
+                } else if pic.contains('-') {
+                    "cover"
+                } else {
+                    "playlist"
+                };
                 out.push(Playlist {
                     id: value_to_string(p.get("PLAYLIST_ID")),
                     name: value_to_string(p.get("TITLE")),
                     owner: value_to_string(p.get("PARENT_USERNAME")),
                     track_count: value_to_u64(p.get("NB_SONG")) as u32,
-                    artwork_url: cover_url_from_md5(&pic, 250),
+                    artwork_url: picture_url_from_md5(kind, &pic, 250),
                 });
             }
             if count < PLAYLIST_PAGE_SIZE {
@@ -1199,6 +1230,21 @@ impl DeezerClient {
         opts: &PrepareStreamOptions,
     ) -> Result<StreamPlan> {
         if !self.is_logged_in() {
+            if opts.allow_preview_fallback
+                && let Ok(Some(preview_url)) = self.track_preview(track_id).await
+            {
+                return Ok(StreamPlan {
+                    cdn_url: preview_url,
+                    track_id: track_id.to_string(),
+                    requested_track_id: track_id.to_string(),
+                    format: MediaFormat::Mp3_128,
+                    gain_db: 0.0,
+                    encrypted: false,
+                    preview: true,
+                    substituted: false,
+                    file_sizes: FileSizes::default(),
+                });
+            }
             return Err(DeezerError::NotLoggedIn);
         }
 

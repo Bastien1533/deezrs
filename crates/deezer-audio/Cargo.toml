@@ -1,0 +1,18 @@
+[package]
+name = "deezer-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure-Rust streaming, decoding (MP3/FLAC/FLAC_24), lock-free DSP, and cross-platform audio playback engine"
+
+[dependencies]
+cpal.workspace = true
+deezer-core = { path = "../deezer-core" }
+reqwest.workspace = true
+ringbuf.workspace = true
+rubato.workspace = true
+symphonia.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

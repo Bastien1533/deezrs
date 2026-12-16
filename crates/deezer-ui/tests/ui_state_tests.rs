@@ -1,0 +1,323 @@
+//! Pure unit tests for `deezer-ui` layout, navigation, settings, and reactive state.
+
+use std::path::PathBuf;
+
+use deezer_audio::player::{AudioEvent, PlaybackState};
+use deezer_core::downloader::DownloadEvent;
+use deezer_core::error::DeezerError;
+use deezer_core::models::{AudioQuality, DownloadQuality, MediaFormat, Track};
+use deezer_core::queue::RepeatMode;
+use deezer_ui::{
+    AppModel, AuthErrorKind, Breakpoint, DownloadRow, NavHistory, Route, SafeAreaInsets,
+    ThemeMode, UiSettings,
+};
+
+fn sample_track(id: &str, name: &str, dur_ms: u64) -> Track {
+    Track {
+        id: id.to_string(),
+        name: name.to_string(),
+        duration_ms: dur_ms,
+        album_id: format!("alb-{id}"),
+        album_name: format!("Album {name}"),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn breakpoint_classification_and_touch_targets() {
+    assert_eq!(Breakpoint::from_width(390.0), Breakpoint::Compact);
+    assert_eq!(Breakpoint::from_width(719.9), Breakpoint::Compact);
+    assert_eq!(Breakpoint::from_width(720.0), Breakpoint::Medium);
+    assert_eq!(Breakpoint::from_width(1079.9), Breakpoint::Medium);
+    assert_eq!(Breakpoint::from_width(1080.0), Breakpoint::Expanded);
+    assert_eq!(Breakpoint::from_width(f32::NAN), Breakpoint::Compact);
+
+    assert_eq!(Breakpoint::Compact.min_touch_target_px(), 44.0);
+    assert_eq!(Breakpoint::Expanded.min_touch_target_px(), 32.0);
+    assert_eq!(Breakpoint::Compact.sidebar_width_px(false), 0.0);
+    assert_eq!(Breakpoint::Medium.sidebar_width_px(false), 72.0);
+    assert_eq!(Breakpoint::Expanded.sidebar_width_px(false), 224.0);
+    assert_eq!(Breakpoint::Expanded.sidebar_width_px(true), 72.0);
+    assert_eq!(Breakpoint::Compact.grid_columns(400.0), 2);
+    assert!(Breakpoint::Expanded.grid_columns(1200.0) >= 4);
+}
+
+#[test]
+fn safe_area_insets_sanitizes_negative_and_non_finite_values() {
+    let raw = SafeAreaInsets::new(-4.0, 34.0, f32::NAN, f32::INFINITY);
+    let clean = raw.sanitized();
+    assert_eq!(clean.top, 0.0);
+    assert_eq!(clean.bottom, 34.0);
+    assert_eq!(clean.left, 0.0);
+    assert_eq!(clean.right, 0.0);
+}
+
+#[test]
+fn nav_history_tracks_back_forward_and_suppresses_duplicates() {
+    let mut nav = NavHistory::new(Route::Home);
+    assert!(!nav.can_back());
+    assert!(!nav.can_forward());
+
+    // Duplicate navigation does not push.
+    nav.navigate(Route::Home);
+    assert!(!nav.can_back());
+
+    nav.navigate(Route::Playlists);
+    nav.navigate(Route::AlbumDetail("42".to_string()));
+    assert!(nav.can_back());
+    assert!(!nav.can_forward());
+
+    assert_eq!(nav.go_back(), Some(&Route::Playlists));
+    assert!(nav.can_forward());
+    assert_eq!(nav.go_back(), Some(&Route::Home));
+    assert!(!nav.can_back());
+
+    assert_eq!(nav.go_forward(), Some(&Route::Playlists));
+    // Navigating to a new route clears forward stack.
+    nav.navigate(Route::Downloads);
+    assert!(!nav.can_forward());
+
+    nav.reset_to(Route::Login);
+    assert_eq!(nav.current(), &Route::Login);
+    assert!(!nav.can_back());
+    assert!(!nav.can_forward());
+}
+
+#[test]
+fn app_model_defaults_to_mp3_320_and_dark_theme() {
+    let settings = UiSettings::default();
+    assert_eq!(settings.stream_quality, AudioQuality::Mp3_320);
+    assert_eq!(settings.download_quality, DownloadQuality::Mp3_320);
+    assert!(settings.bitrate_fallback);
+    assert!(settings.isrc_fallback);
+    assert!(settings.dark_mode);
+
+    let model = AppModel::new(settings, Route::Home);
+    assert_eq!(model.theme_mode(), ThemeMode::Dark);
+    assert_eq!(model.playback_state, PlaybackState::Stopped);
+}
+
+#[test]
+fn app_model_volume_mute_repeat_shuffle_and_recent_lists() {
+    let mut model = AppModel::new(UiSettings::default(), Route::Home);
+    model.set_volume(1.4);
+    assert_eq!(model.volume, 1.0);
+    model.set_volume(0.65);
+    assert!(!model.muted);
+
+    assert_eq!(model.toggle_mute(), 0.0);
+    assert!(model.muted);
+    assert_eq!(model.toggle_mute(), 0.65);
+    assert!(!model.muted);
+
+    assert_eq!(model.cycle_repeat(), RepeatMode::All);
+    assert_eq!(model.cycle_repeat(), RepeatMode::One);
+    assert_eq!(model.cycle_repeat(), RepeatMode::Off);
+
+    assert!(model.toggle_shuffle());
+    assert!(model.settings.shuffle);
+    assert!(!model.toggle_shuffle());
+    assert!(!model.settings.shuffle);
+
+    model.record_recent_search("  Daft Punk ");
+    model.record_recent_search("Justice");
+    model.record_recent_search("daft punk");
+    assert_eq!(model.recent_searches, vec!["daft punk", "Justice"]);
+
+    let t1 = sample_track("1", "One More Time", 320_000);
+    let t2 = sample_track("2", "Aerodynamic", 210_000);
+    model.record_recently_played(&t1);
+    model.record_recently_played(&t2);
+    model.record_recently_played(&t1);
+    assert_eq!(
+        model.recently_played.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["1", "2"]
+    );
+
+    model.set_favorites(vec![t1.clone(), t2.clone()]);
+    assert!(model.favorite_ids.contains("1"));
+    assert_eq!(model.saved_albums.len(), 2);
+}
+
+#[test]
+fn app_model_applies_audio_events_and_queue_progression() {
+    let mut model = AppModel::new(UiSettings::default(), Route::Home);
+    let t1 = sample_track("10", "Track A", 180_000);
+    let t2 = sample_track("20", "Track B", 240_000);
+    model.queue.replace_all(vec![t1.clone(), t2.clone()], 0);
+
+    assert!(model.apply_audio_event(AudioEvent::StateChanged(PlaybackState::Playing)).is_none());
+    assert_eq!(model.playback_state, PlaybackState::Playing);
+
+    assert!(
+        model
+            .apply_audio_event(AudioEvent::PositionTick {
+                position_ms: 42_000,
+                duration_ms: 180_000,
+            })
+            .is_none()
+    );
+    assert_eq!(model.position_ms, 42_000);
+    assert_eq!(model.duration_ms, 180_000);
+
+    let snap = model.media_sync_snapshot();
+    assert_eq!(snap.track.as_ref().map(|t| t.id.as_str()), Some("10"));
+    assert_eq!(snap.position_ms, 42_000);
+    assert_eq!(snap.playback_state, PlaybackState::Playing);
+
+    // TrackFinished advances to Track B and returns it for streaming.
+    let next = model.apply_audio_event(AudioEvent::TrackFinished {
+        track_id: "10".to_string(),
+    });
+    assert_eq!(next.as_ref().map(|t| t.id.as_str()), Some("20"));
+    assert_eq!(model.position_ms, 0);
+
+    // When queue is exhausted, playback stops.
+    assert!(
+        model
+            .apply_audio_event(AudioEvent::TrackFinished {
+                track_id: "20".to_string(),
+            })
+            .is_none()
+    );
+    assert_eq!(model.playback_state, PlaybackState::Stopped);
+
+    // DeviceLost and Error set Errored state and status banner.
+    model.apply_audio_event(AudioEvent::DeviceLost("unplugged".into()));
+    assert_eq!(model.playback_state, PlaybackState::Errored);
+    assert!(model.status_banner.as_deref().unwrap_or_default().contains("unplugged"));
+}
+
+#[test]
+fn app_model_applies_download_lifecycle_and_auth_errors() {
+    let mut model = AppModel::new(UiSettings::default(), Route::Downloads);
+    let tmp_path = std::env::temp_dir().join("deezrs_dl_test_fake.mp3");
+
+    model.apply_download_event(DownloadEvent::Pending {
+        job_id: 7,
+        track_id: "t7".into(),
+        title: "Song 7".into(),
+    });
+    assert_eq!(model.downloads.len(), 1);
+    assert_eq!(model.downloads[0].progress_fraction(), 0.0);
+
+    model.apply_download_event(DownloadEvent::Downloading {
+        job_id: 7,
+        track_id: "t7".into(),
+        bytes: 512,
+        total: Some(1024),
+        speed_bps: 2048,
+    });
+    assert!((model.downloads[0].progress_fraction() - 0.5).abs() < 1e-4);
+
+    model.apply_download_event(DownloadEvent::Completed {
+        job_id: 7,
+        track_id: "t7".into(),
+        path: tmp_path.clone(),
+        actual_format: MediaFormat::Mp3_320,
+        substituted: false,
+        skipped: false,
+    });
+    assert!(model.downloads[0].finished);
+    assert_eq!(model.downloads[0].progress_fraction(), 1.0);
+    assert_eq!(model.downloads[0].actual_format, Some(MediaFormat::Mp3_320));
+
+    let failed_row = DownloadRow {
+        job_id: 8,
+        track_id: "t8".into(),
+        title: "Song 8".into(),
+        bytes: 0,
+        total: None,
+        speed_bps: 0,
+        status_label: "Queued".into(),
+        completed_path: None,
+        actual_format: None,
+        substituted: false,
+        error: None,
+        finished: false,
+    };
+    model.downloads.insert(0, failed_row);
+    model.apply_download_event(DownloadEvent::Failed {
+        job_id: 8,
+        track_id: "t8".into(),
+        error: "network timeout".into(),
+    });
+    assert!(model.downloads[0].finished);
+    assert_eq!(model.downloads[0].error.as_deref(), Some("network timeout"));
+    assert_eq!(model.downloads[0].progress_fraction(), 0.0);
+
+    assert_eq!(
+        AppModel::classify_auth_error(&DeezerError::ArlExpired),
+        AuthErrorKind::ArlExpired
+    );
+    assert_eq!(
+        AppModel::classify_auth_error(&DeezerError::NoNetwork("offline".into())),
+        AuthErrorKind::NoNetwork("offline".into())
+    );
+    let _ = PathBuf::from(&tmp_path);
+}
+
+#[test]
+fn app_model_flow_remaining_and_deduplicated_batch_append() {
+    let mut model = AppModel::new(UiSettings::default(), Route::Home);
+    assert_eq!(model.remaining_tracks_after_current(), 0);
+
+    model.queue.replace_all(
+        vec![
+            sample_track("f1", "Flow 1", 180_000),
+            sample_track("f2", "Flow 2", 180_000),
+            sample_track("f3", "Flow 3", 180_000),
+        ],
+        0,
+    );
+    assert_eq!(model.remaining_tracks_after_current(), 2);
+
+    // Move to last track of initial batch -> 0 tracks left after current.
+    model.queue.next_track();
+    model.queue.next_track();
+    assert_eq!(model.remaining_tracks_after_current(), 0);
+
+    // Append batch containing a duplicate ("f2") plus new tracks ("f4", "f5").
+    let added = model.append_flow_batch(vec![
+        sample_track("f2", "Flow 2", 180_000),
+        sample_track("f4", "Flow 4", 180_000),
+        sample_track("f5", "Flow 5", 180_000),
+    ]);
+    assert_eq!(added, 2);
+    assert_eq!(model.queue.len(), 5);
+    assert_eq!(model.remaining_tracks_after_current(), 2);
+    assert_eq!(
+        model.queue.next_track().map(|t| t.id.as_str()),
+        Some("f4")
+    );
+}
+
+#[test]
+fn app_model_large_download_queue_and_clear_finished() {
+    let mut model = AppModel::new(UiSettings::default(), Route::Downloads);
+    let tmp_path = std::env::temp_dir().join("deezrs_dl_bulk.mp3");
+
+    for id in 1..=350u64 {
+        model.apply_download_event(DownloadEvent::Pending {
+            job_id: id,
+            track_id: format!("t{id}"),
+            title: format!("Track {id}"),
+        });
+    }
+    assert_eq!(model.downloads.len(), 350);
+
+    for id in 1..=200u64 {
+        model.apply_download_event(DownloadEvent::Completed {
+            job_id: id,
+            track_id: format!("t{id}"),
+            path: tmp_path.clone(),
+            actual_format: MediaFormat::Mp3_320,
+            substituted: false,
+            skipped: false,
+        });
+    }
+
+    model.clear_finished_downloads();
+    assert_eq!(model.downloads.len(), 150);
+    assert!(model.downloads.iter().all(|r| !r.finished));
+}

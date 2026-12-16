@@ -2,11 +2,11 @@
 resolver = "2"
 members = [
     "crates/deezer-core",
+    "crates/deezer-audio",
+    "crates/deezer-ui",
+    "crates/desktop-app",
     # Subsequent milestones will add:
-    # "crates/deezer-audio",
     # "crates/deezer-connect",
-    # "crates/deezer-ui",
-    # "crates/desktop-app",
     # Future: "crates/mobile-app"
 ]
 
@@ -54,7 +54,7 @@ if-addrs = "0.13.4"
 
 # --- GPUI Desktop (Milestone 3) ---
 gpui = { version = "0.3.0", default-features = false }
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 
 # --- Desktop OS Integration (Milestone 3) ---
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }

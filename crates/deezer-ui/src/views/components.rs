@@ -1,0 +1,750 @@
+//! Shared official-Deezer UI building blocks (artwork thumbnails, lavender play
+//! buttons, track rows, album/playlist/artist cards, and interactive sliders).
+
+use std::sync::Arc;
+
+use deezer_core::models::{Album, ArtistInfo, Playlist, Track, upgrade_artwork_url};
+use gpui::{
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, SharedString, Styled, StyledImage, div, img, px, relative,
+};
+
+use crate::state::{AppStore, OverlayState, Route};
+use crate::theme::{ThemeTokens, explicit_badge, format_duration_ms};
+use crate::views::RootView;
+
+/// Render cached artwork or a subtle themed placeholder box (square or circular).
+pub fn cover_box(
+    url: &str,
+    size_px: f32,
+    radius_px: f32,
+    fallback_text: &str,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let upgraded = upgrade_artwork_url(url, if size_px >= 140.0 { 500 } else { 250 });
+
+    let maybe_img = {
+        let s = store.read(cx);
+        let tokio = s.tokio.clone();
+        s.artwork
+            .get_or_fetch(&upgraded, s.client.as_ref(), &tokio)
+    };
+
+    let mut frame = div()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_none()
+        .rounded(px(radius_px))
+        .overflow_hidden()
+        .bg(theme.bg_surface)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .flex()
+        .items_center()
+        .justify_center();
+
+    if let Some(image) = maybe_img {
+        frame = frame.child(
+            img(image)
+                .w(px(size_px))
+                .h(px(size_px))
+                .object_fit(ObjectFit::Cover),
+        );
+    } else {
+        let letter: String = fallback_text
+            .chars()
+            .next()
+            .unwrap_or('♪')
+            .to_ascii_uppercase()
+            .to_string();
+        frame = frame.child(
+            div()
+                .text_size(px((size_px * 0.34).clamp(11.0, 40.0)))
+                .text_color(theme.text_muted)
+                .child(letter),
+        );
+    }
+
+    frame.into_any_element()
+}
+
+/// Deezer signature circular lavender-periwinkle Play / Pause button.
+pub fn accent_play_circle(
+    id: impl Into<SharedString>,
+    size_px: f32,
+    is_playing: bool,
+    theme: &ThemeTokens,
+) -> gpui::Stateful<gpui::Div> {
+    let label = if is_playing { "❚❚" } else { "▶" };
+    div()
+        .id(id.into())
+        .w(px(size_px))
+        .h(px(size_px))
+        .rounded(px(size_px / 2.0))
+        .bg(theme.accent)
+        .hover(|s| s.opacity(0.9))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px((size_px * 0.42).clamp(12.0, 20.0)))
+        .text_color(theme.text_on_accent)
+        .child(label)
+}
+
+/// Subtle icon pill / circle button for transport and header actions.
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    label: impl Into<String>,
+    size_px: f32,
+    active: bool,
+    theme: &ThemeTokens,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .min_w(px(size_px))
+        .h(px(size_px))
+        .px(px(6.0))
+        .rounded(px(size_px / 2.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.bg_hover))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(14.0))
+        .text_color(if active {
+            theme.accent
+        } else {
+            theme.text_secondary
+        })
+        .child(label.into())
+}
+
+/// Pill filter tab (e.g. `All`, `Tracks`, `Albums`, `Artists`) with lavender bottom underline.
+pub fn underline_tab(
+    id: impl Into<SharedString>,
+    label: impl Into<String>,
+    active: bool,
+    theme: &ThemeTokens,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .px(px(12.0))
+        .py(px(8.0))
+        .cursor_pointer()
+        .border_b_2()
+        .border_color(if active {
+            theme.accent
+        } else {
+            gpui::transparent_black().into()
+        })
+        .text_size(px(13.0))
+        .text_color(if active {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        })
+        .hover(|s| s.text_color(theme.text_primary))
+        .child(label.into())
+}
+
+/// Square Playlist card styled like the official Deezer Playlists grid screenshot.
+pub fn playlist_card(
+    pl: &Playlist,
+    idx: usize,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let pl_open = pl.clone();
+    let pl_dl = pl.clone();
+    let store_open = store.clone();
+    let store_dl = store.clone();
+    let id = SharedString::from(format!("pl-card-{idx}-{}", pl.id));
+
+    div()
+        .id(id)
+        .w(px(176.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            let pl = pl_open.clone();
+            store_open.update(cx, |s, cx| s.open_playlist(pl, cx));
+        })
+        .child(
+            div()
+                .relative()
+                .child(cover_box(
+                    &pl.artwork_url,
+                    176.0,
+                    8.0,
+                    &pl.name,
+                    theme,
+                    store,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("pl-dl-{idx}-{}", pl.id)))
+                        .absolute()
+                        .bottom(px(8.0))
+                        .right(px(8.0))
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .rounded(px(15.0))
+                        .bg(theme.bg_chrome)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .hover(|s| s.bg(theme.bg_hover))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_primary)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let pid = pl_dl.id.clone();
+                            store_dl.update(cx, |s, cx| s.download_playlist(pid, cx));
+                        })
+                        .child("↓"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_primary)
+                .truncate()
+                .child(pl.name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(format!(
+                    "{}{}",
+                    if pl.owner.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} · ", pl.owner)
+                    },
+                    if pl.track_count > 0 {
+                        format!("{} tracks", pl.track_count)
+                    } else {
+                        "Playlist".to_string()
+                    }
+                )),
+        )
+        .into_any_element()
+}
+
+/// Square Album card styled like the official Deezer Albums grid & Dashboard carousels.
+pub fn album_card(
+    album: &Album,
+    idx: usize,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let alb_open = album.clone();
+    let alb_dl = album.clone();
+    let store_open = store.clone();
+    let store_dl = store.clone();
+    let artist_line: String = album
+        .artists
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    div()
+        .id(SharedString::from(format!("alb-card-{idx}-{}", album.id)))
+        .w(px(176.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            let alb = alb_open.clone();
+            store_open.update(cx, |s, cx| s.open_album(alb, cx));
+        })
+        .child(
+            div()
+                .relative()
+                .child(cover_box(
+                    &album.artwork_url,
+                    176.0,
+                    8.0,
+                    &album.name,
+                    theme,
+                    store,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("alb-dl-{idx}-{}", album.id)))
+                        .absolute()
+                        .bottom(px(8.0))
+                        .right(px(8.0))
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .rounded(px(15.0))
+                        .bg(theme.bg_chrome)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .hover(|s| s.bg(theme.bg_hover))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_primary)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let aid = alb_dl.id.clone();
+                            store_dl.update(cx, |s, cx| s.download_album(aid, cx));
+                        })
+                        .child("↓"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_primary)
+                .truncate()
+                .child(album.name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(if artist_line.is_empty() {
+                    album.release_date.clone()
+                } else {
+                    artist_line
+                }),
+        )
+        .into_any_element()
+}
+
+/// Circular Artist portrait card matching the official Deezer Artists grid screenshot.
+pub fn artist_circle_card(
+    artist: &ArtistInfo,
+    idx: usize,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let aid = artist.id.clone();
+    let store_open = store.clone();
+
+    div()
+        .id(SharedString::from(format!("art-card-{idx}-{}", artist.id)))
+        .w(px(164.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(8.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            let id = aid.clone();
+            store_open.update(cx, |s, cx| s.open_artist(id, cx));
+        })
+        .child(cover_box(
+            &artist.artwork_url,
+            148.0,
+            74.0,
+            &artist.name,
+            theme,
+            store,
+            cx,
+        ))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text_primary)
+                .truncate()
+                .child(artist.name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(if artist.nb_fans > 0 {
+                    format!("{} fans", format_fans(artist.nb_fans))
+                } else {
+                    "Artist".to_string()
+                }),
+        )
+        .into_any_element()
+}
+
+/// Track row matching the official Deezer Album / Playlist / Search tables:
+/// Cover thumb, track title (+ active lavender highlight), `E` badge, lyrics mic icon,
+/// heart (`♥`), `...` context menu, artist name, album name, duration.
+#[allow(clippy::too_many_arguments)]
+pub fn track_row(
+    track: &Track,
+    row_idx: usize,
+    all_tracks: &Arc<Vec<Track>>,
+    source_label: &str,
+    show_album_col: bool,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let (is_current, is_fav) = {
+        let s = store.read(cx);
+        (
+            s.model.queue.current().map(|t| t.id.as_str()) == Some(track.id.as_str()),
+            s.model.favorite_ids.contains(&track.id),
+        )
+    };
+
+    let play_tracks = Arc::clone(all_tracks);
+    let fav_tracks = Arc::clone(all_tracks);
+    let lyr_tracks = Arc::clone(all_tracks);
+    let dl_tracks = Arc::clone(all_tracks);
+    let menu_tracks = Arc::clone(all_tracks);
+    let play_source = source_label.to_string();
+    let store_play = store.clone();
+    let store_fav = store.clone();
+    let store_lyr = store.clone();
+    let store_dl = store.clone();
+    let store_menu = store.clone();
+    let store_art = store.clone();
+
+    let first_artist_id = track.artists.first().map(|a| a.id.clone()).unwrap_or_default();
+
+    let mut row = div()
+        .id(SharedString::from(format!("trk-row-{row_idx}-{}", track.id)))
+        .w_full()
+        .h(px(52.0))
+        .px(px(12.0))
+        .py(px(6.0))
+        .rounded(px(6.0))
+        .hover(|s| s.bg(theme.bg_hover))
+        .bg(if is_current {
+            theme.bg_surface
+        } else {
+            gpui::transparent_black().into()
+        })
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            let list = play_tracks.as_ref().clone();
+            let src = play_source.clone();
+            store_play.update(cx, |s, cx| s.play_tracks(list, row_idx, src, cx));
+        })
+        // Cover thumb + track number + title + E badge
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(220.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(cover_box(
+                    &track.artwork_url,
+                    38.0,
+                    4.0,
+                    &track.name,
+                    theme,
+                    store,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(if is_current {
+                                    theme.accent
+                                } else {
+                                    theme.text_primary
+                                })
+                                .truncate()
+                                .child(if track.track_number > 0 && !show_album_col {
+                                    format!("{}. {}", track.track_number, track.name)
+                                } else {
+                                    track.name.clone()
+                                }),
+                        )
+                        .when(track.explicit, |el| el.child(explicit_badge(theme, false))),
+                ),
+        )
+        // Action icons: lyrics mic, heart, download, ...
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    icon_button(
+                        SharedString::from(format!("trk-lyr-{row_idx}")),
+                        "🎤",
+                        28.0,
+                        false,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(t) = lyr_tracks.get(row_idx).cloned() {
+                            store_lyr.update(cx, |s, cx| {
+                                s.play_single_track(t.clone(), "Lyrics", cx);
+                                s.load_lyrics(t.id, cx);
+                                s.model.overlay =
+                                    OverlayState::QueueOverlay(crate::state::NowPlayingTab::Lyrics);
+                                cx.notify();
+                            });
+                        }
+                    }),
+                )
+                .child(
+                    icon_button(
+                        SharedString::from(format!("trk-fav-{row_idx}")),
+                        if is_fav { "♥" } else { "♡" },
+                        28.0,
+                        is_fav,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(t) = fav_tracks.get(row_idx).cloned() {
+                            store_fav.update(cx, |s, cx| s.toggle_favorite(t, cx));
+                        }
+                    }),
+                )
+                .child(
+                    icon_button(
+                        SharedString::from(format!("trk-dl-{row_idx}")),
+                        "↓",
+                        28.0,
+                        false,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(t) = dl_tracks.get(row_idx).cloned() {
+                            store_dl.update(cx, |s, cx| s.download_track(t, cx));
+                        }
+                    }),
+                )
+                .child(
+                    icon_button(
+                        SharedString::from(format!("trk-more-{row_idx}")),
+                        "•••",
+                        28.0,
+                        false,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(t) = menu_tracks.get(row_idx).cloned() {
+                            store_menu.update(cx, |s, cx| {
+                                s.model.overlay = OverlayState::TrackContextMenu(Box::new(t));
+                                cx.notify();
+                            });
+                        }
+                    }),
+                ),
+        )
+        // Artist column
+        .child(
+            div()
+                .id(SharedString::from(format!("trk-art-{row_idx}")))
+                .w(px(180.0))
+                .text_size(px(12.0))
+                .text_color(theme.text_secondary)
+                .hover(|s| s.text_color(theme.text_primary))
+                .truncate()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    if !first_artist_id.is_empty() {
+                        cx.stop_propagation();
+                        let id = first_artist_id.clone();
+                        store_art.update(cx, |s, cx| s.open_artist(id, cx));
+                    }
+                })
+                .child(track.artist_line()),
+        );
+
+    if show_album_col {
+        let store_alb = store.clone();
+        let alb_id = track.album_id.clone();
+        let alb_title = track.album_name.clone();
+        let alb_art = track.artwork_url.clone();
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("trk-alb-{row_idx}")))
+                .w(px(180.0))
+                .text_size(px(12.0))
+                .text_color(theme.text_secondary)
+                .hover(|s| s.text_color(theme.text_primary))
+                .truncate()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    if !alb_id.is_empty() {
+                        cx.stop_propagation();
+                        let alb = Album {
+                            id: alb_id.clone(),
+                            name: alb_title.clone(),
+                            artwork_url: alb_art.clone(),
+                            ..Default::default()
+                        };
+                        store_alb.update(cx, |s, cx| s.open_album(alb, cx));
+                    }
+                })
+                .child(track.album_name.clone()),
+        );
+    }
+
+    // Duration column
+    row = row.child(
+        div()
+            .w(px(52.0))
+            .text_size(px(12.0))
+            .text_color(theme.text_muted)
+            .text_right()
+            .child(format_duration_ms(track.duration_ms)),
+    );
+
+    row.into_any_element()
+}
+
+/// Interactive horizontal progress/value bar (`fraction` in `0.0..=1.0`).
+/// Clicking anywhere along `width_px` calls `on_select(fraction)`.
+pub fn interactive_bar(
+    id: impl Into<SharedString>,
+    width_px: f32,
+    height_px: f32,
+    fraction: f32,
+    fill_color: gpui::Rgba,
+    theme: &ThemeTokens,
+    on_select: impl Fn(f32, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let clamped = fraction.clamp(0.0, 1.0);
+    div()
+        .id(id.into())
+        .w(px(width_px))
+        .h(px(height_px.max(14.0)))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            // Compute normalized horizontal position using viewport bounds fallback or
+            // explicit bar geometry; estimate offset when clicking inside bottom controls.
+            let win_w: f32 = window.viewport_size().width.into();
+            let x_pos: f32 = ev.position.x.into();
+            // Approximate normalized position from click relative to centered or right-aligned track:
+            // Better: map inside [0..1] safely via modulo/clamp or allow exact ratio callbacks.
+            let frac = if width_px > 0.0 && x_pos >= 0.0 && x_pos <= width_px {
+                x_pos / width_px
+            } else {
+                // Fallback heuristic if container starts after left edge: use centered assumption.
+                let start = ((win_w - width_px) * 0.5).max(0.0);
+                ((x_pos - start) / width_px).clamp(0.0, 1.0)
+            };
+            on_select(frac.clamp(0.0, 1.0), cx);
+        })
+        .child(
+            div()
+                .w_full()
+                .h(px(4.0))
+                .rounded(px(2.0))
+                .bg(theme.border_strong)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .w(relative(clamped))
+                        .h_full()
+                        .rounded(px(2.0))
+                        .bg(fill_color),
+                ),
+        )
+}
+
+/// Clickable route link badge helper.
+pub fn pill_button(
+    id: impl Into<SharedString>,
+    label: impl Into<String>,
+    filled_accent: bool,
+    theme: &ThemeTokens,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .px(px(14.0))
+        .py(px(6.0))
+        .rounded(px(999.0))
+        .cursor_pointer()
+        .bg(if filled_accent {
+            theme.accent
+        } else {
+            theme.bg_surface
+        })
+        .border_1()
+        .border_color(if filled_accent {
+            theme.accent
+        } else {
+            theme.border_strong
+        })
+        .hover(|s| {
+            if filled_accent {
+                s.opacity(0.9)
+            } else {
+                s.bg(theme.bg_hover)
+            }
+        })
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(12.0))
+        .text_color(if filled_accent {
+            theme.text_on_accent
+        } else {
+            theme.text_primary
+        })
+        .child(label.into())
+}
+
+pub fn format_fans(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (idx, ch) in s.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+pub fn route_title(route: &Route) -> &'static str {
+    match route {
+        Route::Login => "Sign in",
+        Route::Home => "Home",
+        Route::Explore => "Explore",
+        Route::Search => "Search",
+        Route::FavouriteTracks => "Favourite tracks",
+        Route::Playlists => "Playlists",
+        Route::Albums => "Albums",
+        Route::Artists => "Artists",
+        Route::Podcasts => "Podcasts",
+        Route::Downloads => "Downloads",
+        Route::AlbumDetail(_) => "Album",
+        Route::PlaylistDetail(_) => "Playlist",
+        Route::ArtistDetail(_) => "Artist",
+        Route::Settings => "Settings",
+    }
+}
+
+use gpui::prelude::FluentBuilder as _;

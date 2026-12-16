@@ -463,3 +463,20 @@ fn templates_sanitize_illegal_chars_prevent_traversal_and_truncate_utf8() {
     assert!(sanitized_long.len() <= 60);
     assert!(!sanitized_long.is_empty());
 }
+
+#[test]
+fn picture_url_respects_kind_and_filters_empty_md5() {
+    assert_eq!(
+        deezer_core::picture_url_from_md5("playlist", "abc123", 250),
+        "https://e-cdns-images.dzcdn.net/images/playlist/abc123/250x250-000000-80-0-0.jpg"
+    );
+    assert_eq!(
+        deezer_core::cover_url_from_md5("deadbeef", 500),
+        "https://e-cdns-images.dzcdn.net/images/cover/deadbeef/500x500-000000-80-0-0.jpg"
+    );
+    assert_eq!(
+        deezer_core::picture_url_from_md5("playlist", "d41d8cd98f00b204e9800998ecf8427e", 250),
+        ""
+    );
+    assert_eq!(deezer_core::picture_url_from_md5("playlist", "", 250), "");
+}

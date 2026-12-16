@@ -992,3 +992,52 @@ async fn downloader_cdn_403_refresh_and_search_partial_tolerance() {
 
     let _ = fs::remove_dir_all(&out_dir);
 }
+
+#[tokio::test]
+async fn guest_prepare_stream_returns_preview_when_allowed() {
+    let base = spawn_mock_server(|req| {
+        if req.target.starts_with("/rest/track/42") {
+            MockResponse::json(json!({
+                "id": 42,
+                "preview": "http://127.0.0.1:9/preview/42.mp3"
+            }))
+        } else {
+            MockResponse {
+                status: 404,
+                reason: "Not Found",
+                headers: vec![],
+                declared_content_length: None,
+                body: vec![],
+            }
+        }
+    })
+    .await;
+    let client = DeezerClient::with_endpoints("", endpoints_for(&base)).unwrap();
+    assert!(!client.is_logged_in());
+
+    let preview_plan = client
+        .prepare_stream(
+            "42",
+            &PrepareStreamOptions {
+                allow_preview_fallback: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("guest preview plan should resolve");
+    assert!(preview_plan.preview);
+    assert!(!preview_plan.encrypted);
+    assert!(preview_plan.cdn_url.ends_with("/preview/42.mp3"));
+
+    let strict_err = client
+        .prepare_stream(
+            "42",
+            &PrepareStreamOptions {
+                allow_preview_fallback: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(strict_err, DeezerError::NotLoggedIn));
+}

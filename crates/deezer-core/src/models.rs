@@ -696,12 +696,32 @@ pub fn track_id_of(uri: &str) -> Option<String> {
     Some(s.to_string())
 }
 
-/// Build a Deezer cover art URL from an MD5 hash and square pixel dimension.
-pub fn cover_url_from_md5(md5: &str, size: u32) -> String {
-    if md5.is_empty() {
+/// Empty-cover placeholder MD5 returned by Deezer when a playlist has no artwork.
+const EMPTY_PICTURE_MD5: &str = "d41d8cd98f00b204e9800998ecf8427e";
+
+/// Build a Deezer CDN image URL from an MD5 hash and picture kind (`"cover"`,
+/// `"playlist"`, `"artist"`, `"user"`, ...).
+pub fn picture_url_from_md5(picture_type: &str, md5: &str, size: u32) -> String {
+    let trimmed = md5.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(EMPTY_PICTURE_MD5) {
         return String::new();
     }
-    format!("https://e-cdns-images.dzcdn.net/images/cover/{md5}/{size}x{size}-000000-80-0-0.jpg")
+    let kind = picture_type.trim();
+    let kind = if kind.is_empty()
+        || !kind
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        "cover"
+    } else {
+        kind
+    };
+    format!("https://e-cdns-images.dzcdn.net/images/{kind}/{trimmed}/{size}x{size}-000000-80-0-0.jpg")
+}
+
+/// Build a Deezer cover art URL from an MD5 hash and square pixel dimension.
+pub fn cover_url_from_md5(md5: &str, size: u32) -> String {
+    picture_url_from_md5("cover", md5, size)
 }
 
 /// Upgrade a Deezer artwork URL (typically 250x250) to a target size (e.g. 500 or 1000).

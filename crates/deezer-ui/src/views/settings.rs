@@ -18,7 +18,16 @@ pub fn render_settings(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (account, settings, devices, arl_input, auth_loading) = {
+    let (
+        account,
+        settings,
+        devices,
+        arl_input,
+        auth_loading,
+        connect_running,
+        connect_addr,
+        connect_code,
+    ) = {
         let s = store.read(cx);
         (
             s.model.account.clone(),
@@ -26,6 +35,9 @@ pub fn render_settings(
             s.model.audio_devices.clone(),
             s.model.arl_input.clone(),
             s.model.auth_loading,
+            s.model.connect_host_running,
+            s.model.connect_host_addr.clone(),
+            s.model.connect_pairing_code.clone(),
         )
     };
 
@@ -35,6 +47,9 @@ pub fn render_settings(
     let store_rg = store.clone();
     let store_gap = store.clone();
     let store_theme = store.clone();
+    let store_motion = store.clone();
+    let store_connect_host = store.clone();
+    let store_connect_code = store.clone();
     let store_eq = store.clone();
     let store_dl_open = store.clone();
     let dl_dir = settings.download_dir.clone();
@@ -442,6 +457,129 @@ pub fn render_settings(
                         });
                     }),
                 )
+                .child(
+                    pill_button(
+                        "set-reduced-motion",
+                        if settings.reduced_motion {
+                            "Reduced motion: On"
+                        } else {
+                            "Reduced motion: Off"
+                        },
+                        settings.reduced_motion,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        store_motion.update(cx, |s, cx| s.toggle_reduced_motion(cx));
+                    }),
+                )
+                .into_any_element(),
+        ],
+    );
+
+    let connect_card = section_card(
+        "OpenDeezer Connect (LAN Remote)",
+        theme,
+        vec![
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.text_primary)
+                                .child(if connect_running {
+                                    format!("Listening on {connect_addr} (UDP :7655)")
+                                } else {
+                                    "Allow other OpenDeezer devices on your LAN to control playback"
+                                        .to_string()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(format!(
+                                    "Auth mode: {} · Port: {}",
+                                    settings.connect_auth_mode, settings.connect_port
+                                )),
+                        ),
+                )
+                .child(
+                    pill_button(
+                        "set-connect-host",
+                        if connect_running {
+                            "Disable Host"
+                        } else {
+                            "Enable Host"
+                        },
+                        connect_running,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        store_connect_host.update(cx, |s, cx| s.toggle_connect_host(cx));
+                    }),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_secondary)
+                        .child("Auth:"),
+                )
+                .children(
+                    [
+                        ("account", "Same Account"),
+                        ("token", "Bearer Token"),
+                        ("session", "6-Digit Pairing"),
+                        ("none", "Localhost Only"),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label)| {
+                        let s_mode = store.clone();
+                        let active = settings.connect_auth_mode == mode;
+                        pill_button(
+                            SharedString::from(format!("set-cauth-{mode}")),
+                            label,
+                            active,
+                            theme,
+                        )
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            s_mode.update(cx, |s, cx| s.set_connect_auth_mode(mode, cx));
+                        })
+                    }),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.text_secondary)
+                        .child(match connect_code {
+                            Some(code) => format!("Pairing PIN (5 min): {code}"),
+                            None => "Pairing PIN: not generated".to_string(),
+                        }),
+                )
+                .child(
+                    pill_button("set-connect-pair-btn", "Generate Code", false, theme)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            store_connect_code.update(cx, |s, cx| s.regenerate_pairing_code(cx));
+                        }),
+                )
                 .into_any_element(),
         ],
     );
@@ -462,6 +600,7 @@ pub fn render_settings(
         .child(quality_card)
         .child(audio_card)
         .child(storage_appearance_card)
+        .child(connect_card)
         .into_any_element()
 }
 

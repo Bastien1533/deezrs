@@ -37,7 +37,12 @@ pub struct UiSettings {
     pub repeat_mode: RepeatMode,
     pub shuffle: bool,
     pub dark_mode: bool,
+    pub reduced_motion: bool,
     pub output_device: Option<String>,
+    pub connect_host_enabled: bool,
+    pub connect_auth_mode: String,
+    pub connect_port: u16,
+    pub connect_token: String,
 }
 
 impl Default for UiSettings {
@@ -66,7 +71,12 @@ impl Default for UiSettings {
             repeat_mode: RepeatMode::Off,
             shuffle: false,
             dark_mode: true,
+            reduced_motion: false,
             output_device: None,
+            connect_host_enabled: false,
+            connect_auth_mode: "account".to_string(),
+            connect_port: 7654,
+            connect_token: String::new(),
         }
     }
 }

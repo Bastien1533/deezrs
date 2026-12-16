@@ -2,18 +2,23 @@
 //! buttons, track rows, album/playlist/artist cards, and interactive sliders).
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use deezer_audio::player::PlaybackState;
 use deezer_core::models::{Album, ArtistInfo, Playlist, Track, upgrade_artwork_url};
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, SharedString, Styled, StyledImage, div, img, px, relative,
+    Animation, AnimationExt as _, AnyElement, Context, Entity, InteractiveElement, IntoElement,
+    MouseButton, ObjectFit, ParentElement, SharedString, Styled, StyledImage, div,
+    ease_in_out, ease_out_quint, img, pulsating_between, px, relative,
 };
 
+use crate::artwork::{ArtworkLookup, fnv1a_64, select_cover_tier};
 use crate::state::{AppStore, OverlayState, Route};
 use crate::theme::{ThemeTokens, explicit_badge, format_duration_ms};
 use crate::views::RootView;
 
-/// Render cached `RenderImage` artwork (sized to its display tier) or a subtle themed placeholder.
+/// Render cached `RenderImage` artwork (sized to HiDPI display tier) with synced
+/// shimmer placeholder while loading and a 180 ms first-decode fade-in.
 pub fn cover_box<V: 'static>(
     url: &str,
     size_px: f32,
@@ -23,23 +28,24 @@ pub fn cover_box<V: 'static>(
     store: &Entity<AppStore>,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let tier = if size_px <= 64.0 {
-        120
-    } else if size_px <= 220.0 {
-        250
-    } else {
-        500
-    };
-    let upgraded = upgrade_artwork_url(url, tier);
-
-    let maybe_img = {
+    let (scale_factor, reduced_motion, lookup) = {
         let s = store.read(cx);
+        let sf = s.model.scale_factor;
+        let rm = s.model.settings.reduced_motion;
+        let tier = select_cover_tier(size_px, sf);
+        let upgraded = upgrade_artwork_url(url, tier);
         let tokio = s.tokio.clone();
-        s.artwork
-            .get_or_fetch(&upgraded, s.client.as_ref(), &tokio)
+        let res = s
+            .artwork
+            .lookup_or_fetch(&upgraded, s.client.as_ref(), &tokio);
+        (sf, rm, (upgraded, res))
     };
+    let _ = scale_factor;
+    let (upgraded_url, lookup) = lookup;
+    let url_hash = fnv1a_64(&upgraded_url);
 
-    let mut frame = div()
+    let inner_radius = (radius_px - 1.0).max(0.0);
+    let frame = div()
         .w(px(size_px))
         .h(px(size_px))
         .flex_none()
@@ -52,29 +58,57 @@ pub fn cover_box<V: 'static>(
         .items_center()
         .justify_center();
 
-    if let Some(image) = maybe_img {
-        frame = frame.child(
-            img(image)
-                .w(px(size_px))
-                .h(px(size_px))
-                .object_fit(ObjectFit::Cover),
-        );
-    } else {
-        let letter: String = fallback_text
-            .chars()
-            .next()
-            .unwrap_or('♪')
-            .to_ascii_uppercase()
-            .to_string();
-        frame = frame.child(
-            div()
-                .text_size(px((size_px * 0.34).clamp(11.0, 40.0)))
-                .text_color(theme.text_muted)
-                .child(letter),
-        );
+    match lookup {
+        ArtworkLookup::Ready { image, should_fade } => {
+            let img_el = img(image)
+                .size_full()
+                .rounded(px(inner_radius))
+                .object_fit(ObjectFit::Cover);
+            let filled = frame.child(img_el);
+            if should_fade && !reduced_motion {
+                filled
+                    .with_animation(
+                        SharedString::from(format!("cov-fade-{url_hash:x}-{}", size_px as u32)),
+                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        |el, d| el.opacity(d.clamp(0.0, 1.0)),
+                    )
+                    .into_any_element()
+            } else {
+                filled.into_any_element()
+            }
+        }
+        ArtworkLookup::Loading if !reduced_motion => {
+            let shimmer = div()
+                .size_full()
+                .rounded(px(inner_radius))
+                .bg(theme.bg_hover)
+                .with_animation(
+                    SharedString::from(format!("cov-shim-{url_hash:x}-{}", size_px as u32)),
+                    Animation::new(Duration::from_millis(1200))
+                        .repeat_synced()
+                        .with_easing(pulsating_between(0.35, 0.7))
+                        .with_max_fps(30.0),
+                    |el, alpha| el.opacity(alpha),
+                );
+            frame.child(shimmer).into_any_element()
+        }
+        ArtworkLookup::Loading | ArtworkLookup::Empty => {
+            let letter: String = fallback_text
+                .chars()
+                .next()
+                .unwrap_or('♪')
+                .to_ascii_uppercase()
+                .to_string();
+            frame
+                .child(
+                    div()
+                        .text_size(px((size_px * 0.34).clamp(11.0, 40.0)))
+                        .text_color(theme.text_muted)
+                        .child(letter),
+                )
+                .into_any_element()
+        }
     }
-
-    frame.into_any_element()
 }
 
 /// Deezer signature circular lavender-periwinkle Play / Pause button.
@@ -166,13 +200,17 @@ pub fn playlist_card(
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     let pl_open = pl.clone();
+    let pl_play = pl.clone();
     let pl_dl = pl.clone();
     let store_open = store.clone();
+    let store_play = store.clone();
     let store_dl = store.clone();
     let id = SharedString::from(format!("pl-card-{idx}-{}", pl.id));
+    let grp = SharedString::from(format!("pl-grp-{idx}-{}", pl.id));
 
     div()
         .id(id)
+        .group(grp.clone())
         .w(px(176.0))
         .flex()
         .flex_col()
@@ -185,6 +223,10 @@ pub fn playlist_card(
         .child(
             div()
                 .relative()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .group_hover(grp.clone(), |s| s.border_color(theme.accent))
                 .child(cover_box(
                     &pl.artwork_url,
                     176.0,
@@ -194,6 +236,31 @@ pub fn playlist_card(
                     store,
                     cx,
                 ))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("pl-play-{idx}-{}", pl.id)))
+                        .absolute()
+                        .bottom(px(8.0))
+                        .left(px(8.0))
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded(px(17.0))
+                        .bg(theme.accent)
+                        .opacity(0.0)
+                        .group_hover(grp.clone(), |s| s.opacity(1.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .text_color(theme.text_on_accent)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let pid = pl_play.id.clone();
+                            let pname = pl_play.name.clone();
+                            store_play.update(cx, |s, cx| s.play_playlist_id(pid, pname, cx));
+                        })
+                        .child("▶"),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("pl-dl-{idx}-{}", pl.id)))
@@ -206,6 +273,8 @@ pub fn playlist_card(
                         .bg(theme.bg_chrome)
                         .border_1()
                         .border_color(theme.border_strong)
+                        .opacity(0.85)
+                        .group_hover(grp, |s| s.opacity(1.0))
                         .hover(|s| s.bg(theme.bg_hover))
                         .flex()
                         .items_center()
@@ -258,8 +327,10 @@ pub fn album_card(
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     let alb_open = album.clone();
+    let alb_play = album.clone();
     let alb_dl = album.clone();
     let store_open = store.clone();
+    let store_play = store.clone();
     let store_dl = store.clone();
     let artist_line: String = album
         .artists
@@ -267,9 +338,11 @@ pub fn album_card(
         .map(|a| a.name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
+    let grp = SharedString::from(format!("alb-grp-{idx}-{}", album.id));
 
     div()
         .id(SharedString::from(format!("alb-card-{idx}-{}", album.id)))
+        .group(grp.clone())
         .w(px(176.0))
         .flex()
         .flex_col()
@@ -282,6 +355,10 @@ pub fn album_card(
         .child(
             div()
                 .relative()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .group_hover(grp.clone(), |s| s.border_color(theme.accent))
                 .child(cover_box(
                     &album.artwork_url,
                     176.0,
@@ -291,6 +368,31 @@ pub fn album_card(
                     store,
                     cx,
                 ))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("alb-play-{idx}-{}", album.id)))
+                        .absolute()
+                        .bottom(px(8.0))
+                        .left(px(8.0))
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded(px(17.0))
+                        .bg(theme.accent)
+                        .opacity(0.0)
+                        .group_hover(grp.clone(), |s| s.opacity(1.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .text_color(theme.text_on_accent)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let aid = alb_play.id.clone();
+                            let aname = alb_play.name.clone();
+                            store_play.update(cx, |s, cx| s.play_album_id(aid, aname, cx));
+                        })
+                        .child("▶"),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("alb-dl-{idx}-{}", album.id)))
@@ -303,6 +405,8 @@ pub fn album_card(
                         .bg(theme.bg_chrome)
                         .border_1()
                         .border_color(theme.border_strong)
+                        .opacity(0.85)
+                        .group_hover(grp, |s| s.opacity(1.0))
                         .hover(|s| s.bg(theme.bg_hover))
                         .flex()
                         .items_center()
@@ -347,10 +451,15 @@ pub fn artist_circle_card(
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     let aid = artist.id.clone();
+    let aid_mix = artist.id.clone();
+    let aname_mix = artist.name.clone();
     let store_open = store.clone();
+    let store_mix = store.clone();
+    let grp = SharedString::from(format!("art-grp-{idx}-{}", artist.id));
 
     div()
         .id(SharedString::from(format!("art-card-{idx}-{}", artist.id)))
+        .group(grp.clone())
         .w(px(164.0))
         .flex()
         .flex_col()
@@ -361,15 +470,48 @@ pub fn artist_circle_card(
             let id = aid.clone();
             store_open.update(cx, |s, cx| s.open_artist(id, cx));
         })
-        .child(cover_box(
-            &artist.artwork_url,
-            148.0,
-            74.0,
-            &artist.name,
-            theme,
-            store,
-            cx,
-        ))
+        .child(
+            div()
+                .relative()
+                .rounded(px(75.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .group_hover(grp.clone(), |s| s.border_color(theme.accent))
+                .child(cover_box(
+                    &artist.artwork_url,
+                    148.0,
+                    74.0,
+                    &artist.name,
+                    theme,
+                    store,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("art-mix-{idx}-{}", artist.id)))
+                        .absolute()
+                        .bottom(px(6.0))
+                        .right(px(6.0))
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .rounded(px(17.0))
+                        .bg(theme.accent)
+                        .opacity(0.0)
+                        .group_hover(grp, |s| s.opacity(1.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .text_color(theme.text_on_accent)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let id = aid_mix.clone();
+                            let name = aname_mix.clone();
+                            store_mix.update(cx, |s, cx| s.start_artist_mix(id, name, cx));
+                        })
+                        .child("▶"),
+                ),
+        )
         .child(
             div()
                 .text_size(px(13.0))
@@ -404,10 +546,12 @@ pub fn track_row(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (is_current, is_fav) = {
+    let (is_current, is_playing, reduced_motion, is_fav) = {
         let s = store.read(cx);
         (
             s.model.queue.current().map(|t| t.id.as_str()) == Some(track.id.as_str()),
+            matches!(s.model.playback_state, PlaybackState::Playing),
+            s.model.settings.reduced_motion,
             s.model.favorite_ids.contains(&track.id),
         )
     };
@@ -488,6 +632,13 @@ pub fn track_row(
                                     track.name.clone()
                                 }),
                         )
+                        .when(is_current, |el| {
+                            el.child(mini_eq_bars(
+                                row_idx,
+                                is_playing && !reduced_motion,
+                                theme,
+                            ))
+                        })
                         .when(track.explicit, |el| el.child(explicit_badge(theme, false))),
                 ),
         )
@@ -678,6 +829,51 @@ pub fn interactive_bar(
                         .bg(fill_color),
                 ),
         )
+}
+
+/// Synced 3-bar active track equalizer indicator.
+fn mini_eq_bars(row_idx: usize, animate: bool, theme: &ThemeTokens) -> AnyElement {
+    let base_heights = [6.0_f32, 11.0, 8.0];
+    let bars = (0..3).map(|b| {
+        let bh = base_heights[b];
+        if animate {
+            let amp = 4.0 + b as f32 * 2.0;
+            div()
+                .w(px(3.0))
+                .h(px(bh))
+                .rounded(px(1.5))
+                .bg(theme.accent)
+                .with_animation(
+                    SharedString::from(format!("trk-eq-{row_idx}-{b}")),
+                    Animation::new(Duration::from_millis(700))
+                        .repeat_synced()
+                        .with_easing(ease_in_out)
+                        .with_max_fps(30.0),
+                    move |el, d| {
+                        let phase = ((d + (b as f32) * 0.33) % 1.0) * std::f32::consts::TAU;
+                        let h = 4.0 + (phase.sin() * 0.5 + 0.5) * amp;
+                        el.h(px(h))
+                    },
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w(px(3.0))
+                .h(px(bh))
+                .rounded(px(1.5))
+                .bg(theme.accent)
+                .into_any_element()
+        }
+    });
+
+    div()
+        .h(px(14.0))
+        .flex_none()
+        .flex()
+        .items_end()
+        .gap(px(2.0))
+        .children(bars)
+        .into_any_element()
 }
 
 /// Clickable route link badge helper.

@@ -8,6 +8,7 @@ description = "Platform-agnostic responsive GPUI component library and views for
 
 [dependencies]
 deezer-audio = { path = "../deezer-audio" }
+deezer-connect = { path = "../deezer-connect" }
 deezer-core = { path = "../deezer-core" }
 gpui.workspace = true
 tokio.workspace = true

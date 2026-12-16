@@ -2,21 +2,25 @@
 //! + Overlays (`RecentSearches`, `SoundPopover`, `TrackContextMenu`, `QueueOverlay`).
 
 use std::ops::Range;
+use std::time::Duration;
 
-use deezer_core::models::{Playlist, Track};
+use deezer_core::models::{Playlist, Track, upgrade_artwork_url};
 use gpui::{
-    AnyElement, AppContext, ClipboardEntry, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
+    Animation, AnimationExt as _, AnyElement, AppContext, ClipboardEntry, Context, Entity,
+    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Render, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
+    Window, div, ease_out_quint, px, uniform_list,
 };
 
+use crate::artwork::select_cover_tier;
 use crate::layout::Breakpoint;
 use crate::state::{AppStore, OverlayState, Route};
 use crate::theme::{ThemeTokens, quality_badge};
 use crate::views::components::{cover_box, icon_button, pill_button};
 use crate::views::player_bar::PlayerBarView;
 use crate::views::{
-    artist, detail, downloads, home, library, login, player_bar, queue_overlay, search, settings,
+    artist, connect, detail, downloads, home, library, login, player_bar, queue_overlay, search,
+    settings,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -211,6 +215,12 @@ impl Render for RootView {
         let viewport = window.viewport_size();
         let width_px = f32::from(viewport.width).max(320.0);
         let bp = Breakpoint::from_width(width_px);
+        let scale_factor = window.scale_factor();
+        if (self.store.read(cx).model.scale_factor - scale_factor).abs() > 0.01 {
+            self.store.update(cx, |s, _| {
+                s.model.scale_factor = scale_factor;
+            });
+        }
 
         let (
             theme_mode,
@@ -226,6 +236,9 @@ impl Render for RootView {
             active_dl,
             banner,
             safe_area,
+            reduced_motion,
+            route_seq,
+            connect_active,
         ) = {
             let s = self.store.read(cx);
             let active_dl = s.model.downloads.iter().filter(|d| !d.finished).count();
@@ -243,6 +256,9 @@ impl Render for RootView {
                 active_dl,
                 s.model.status_banner.clone(),
                 s.model.safe_area,
+                s.model.settings.reduced_motion,
+                s.model.route_transition_seq,
+                s.model.connect_active_device.clone(),
             )
         };
 
@@ -261,7 +277,7 @@ impl Render for RootView {
                 | Route::Albums
                 | Route::Artists
         );
-        let main_body =
+        let raw_body =
             render_route_body(bp, content_width, &route, active_input, &theme, &store, cx);
 
         let mut shell = div()
@@ -278,7 +294,14 @@ impl Render for RootView {
             .pt(px(safe_area.top));
 
         if route == Route::Login {
-            shell = shell.child(div().flex_1().min_h(px(0.0)).child(main_body));
+            shell = shell.child(
+                div()
+                    .id("login-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .child(raw_body),
+            );
         } else if matches!(bp, Breakpoint::Compact) {
             // Compact (<720px) responsive layout: header + scrollable content + mini player + 5-tab bar
             shell = shell
@@ -293,20 +316,15 @@ impl Render for RootView {
                     banner.as_deref(),
                     cx,
                 ))
-                .child(if owns_virtual_scroll {
-                    div()
-                        .id("compact-scroll")
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_hidden()
-                        .child(main_body)
-                } else {
-                    div()
-                        .id("compact-scroll")
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_y_scroll()
-                        .child(main_body)
+                .child(wrap_route_scroll(
+                    "compact-scroll",
+                    owns_virtual_scroll,
+                    route_seq,
+                    reduced_motion,
+                    raw_body,
+                ))
+                .when_some(connect_active.clone(), |el, dev| {
+                    el.child(render_remote_banner(&dev.name, &theme, &store))
                 })
                 .child(self.player_bar.clone())
                 .child(render_compact_tab_bar(&route, active_dl, safe_area.bottom, &theme, &store));
@@ -316,6 +334,7 @@ impl Render for RootView {
             let show_sidebar_labels = bp == Breakpoint::Expanded && !sidebar_collapsed;
             let sidebar = render_sidebar(
                 show_sidebar_labels,
+                reduced_motion,
                 &route,
                 can_back,
                 can_fwd,
@@ -343,21 +362,13 @@ impl Render for RootView {
                     banner.as_deref(),
                     cx,
                 ))
-                .child(if owns_virtual_scroll {
-                    div()
-                        .id("main-content-scroll")
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_hidden()
-                        .child(main_body)
-                } else {
-                    div()
-                        .id("main-content-scroll")
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .overflow_y_scroll()
-                        .child(main_body)
-                });
+                .child(wrap_route_scroll(
+                    "main-content-scroll",
+                    owns_virtual_scroll,
+                    route_seq,
+                    reduced_motion,
+                    raw_body,
+                ));
 
             shell = shell
                 .child(
@@ -369,6 +380,9 @@ impl Render for RootView {
                         .child(sidebar)
                         .child(right_pane),
                 )
+                .when_some(connect_active, |el, dev| {
+                    el.child(render_remote_banner(&dev.name, &theme, &store))
+                })
                 .child(self.player_bar.clone());
         }
 
@@ -377,44 +391,105 @@ impl Render for RootView {
             OverlayState::None => {}
             OverlayState::RecentSearches => {
                 if !recent_searches.is_empty() {
-                    shell = shell.child(render_recent_searches_dropdown(
-                        bp,
-                        sidebar_collapsed,
-                        &recent_searches,
-                        &theme,
-                        &store,
+                    shell = shell.child(animate_overlay(
+                        "ov-recent",
+                        render_recent_searches_dropdown(
+                            bp,
+                            sidebar_collapsed,
+                            &recent_searches,
+                            &theme,
+                            &store,
+                        ),
+                        reduced_motion,
                     ));
                 }
             }
             OverlayState::SoundPopover => {
-                shell = shell.child(
+                shell = shell.child(animate_overlay(
+                    "ov-sound",
                     div()
                         .absolute()
                         .right(px(18.0))
                         .bottom(px(86.0))
-                        .child(player_bar::render_sound_popover(&theme, &store, cx)),
-                );
+                        .child(player_bar::render_sound_popover(&theme, &store, cx))
+                        .into_any_element(),
+                    reduced_motion,
+                ));
             }
             OverlayState::TrackContextMenu(track) => {
-                shell = shell.child(render_track_context_menu(&track, &theme, &store));
+                shell = shell.child(animate_overlay(
+                    "ov-ctx",
+                    render_track_context_menu(&track, &theme, &store),
+                    reduced_motion,
+                ));
+            }
+            OverlayState::ConnectPicker => {
+                shell = shell.child(animate_overlay(
+                    "ov-connect",
+                    connect::render_connect_picker(&theme, &store, cx),
+                    reduced_motion,
+                ));
             }
             OverlayState::QueueOverlay(tab) => {
-                shell = shell.child(
+                shell = shell.child(animate_overlay(
+                    "ov-queue",
                     div()
                         .absolute()
                         .top(px(0.0))
                         .left(px(0.0))
                         .right(px(0.0))
                         .bottom(px(76.0))
+                        .flex()
+                        .flex_col()
                         .bg(theme.bg_canvas)
                         .child(queue_overlay::render_queue_overlay(
                             bp, tab, &theme, &store, cx,
-                        )),
-                );
+                        ))
+                        .into_any_element(),
+                    reduced_motion,
+                ));
             }
         }
 
         shell
+    }
+}
+
+fn wrap_route_scroll(
+    id: &'static str,
+    owns_virtual_scroll: bool,
+    route_seq: u64,
+    reduced_motion: bool,
+    body: AnyElement,
+) -> AnyElement {
+    let container = if owns_virtual_scroll {
+        div()
+            .id(id)
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(body)
+    } else {
+        div()
+            .id(id)
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .child(body)
+    };
+
+    if reduced_motion {
+        container.into_any_element()
+    } else {
+        container
+            .with_animation(
+                SharedString::from(format!("route-fade-{route_seq}")),
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                |el, d| el.opacity(d.clamp(0.0, 1.0)),
+            )
+            .into_any_element()
     }
 }
 
@@ -465,6 +540,7 @@ fn render_route_body(
 #[allow(clippy::too_many_arguments)]
 fn render_sidebar(
     show_labels: bool,
+    reduced_motion: bool,
     route: &Route,
     can_back: bool,
     can_fwd: bool,
@@ -474,7 +550,7 @@ fn render_sidebar(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let width = if show_labels { 224.0 } else { 72.0 };
+    let width = if show_labels { 224.0 } else { 68.0 };
     let store_back = store.clone();
     let store_fwd = store.clone();
     let store_collapse = store.clone();
@@ -540,10 +616,11 @@ fn render_sidebar(
             })
     };
 
-    div()
+    let sidebar_div = div()
         .w(px(width))
         .h_full()
         .flex_none()
+        .overflow_hidden()
         .bg(theme.bg_chrome)
         .border_r_1()
         .border_color(theme.border_subtle)
@@ -706,7 +783,17 @@ fn render_sidebar(
                             cx.processor(move |_view, range: Range<usize>, _window, cx| {
                                 let slice: Vec<Playlist> = {
                                     let s = side_store.read(cx);
-                                    let end = range.end.min(s.model.user_playlists.len());
+                                    let total = s.model.user_playlists.len();
+                                    let end = range.end.min(total);
+                                    if end < total {
+                                        let tier = select_cover_tier(26.0, s.model.scale_factor);
+                                        let la_end = (end + 6).min(total);
+                                        let urls: Vec<String> = s.model.user_playlists[end..la_end]
+                                            .iter()
+                                            .map(|pl| upgrade_artwork_url(&pl.artwork_url, tier))
+                                            .collect();
+                                        s.artwork.prefetch(urls, s.client.as_ref(), &s.tokio);
+                                    }
                                     if range.start < end {
                                         s.model.user_playlists[range.start..end].to_vec()
                                     } else {
@@ -775,7 +862,75 @@ fn render_sidebar(
                         .w_full()
                     }),
             )
-        })
+        });
+
+    if reduced_motion {
+        sidebar_div.into_any_element()
+    } else {
+        sidebar_div
+            .with_spring(
+                "sidebar-width-spring",
+                SpringAnimation::new(SpringConfig::new(320.0, 34.0, 1.0)).to(width),
+                |el, w| el.w(px(w.max(56.0))),
+            )
+            .into_any_element()
+    }
+}
+
+fn animate_overlay(id: &'static str, content: AnyElement, reduced_motion: bool) -> AnyElement {
+    if reduced_motion {
+        return content;
+    }
+    div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .child(content)
+        .with_animation(
+            id,
+            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            |el, d| el.opacity(d.clamp(0.0, 1.0)).mt(px((1.0 - d) * 10.0)),
+        )
+        .into_any_element()
+}
+
+fn render_remote_banner(
+    device_name: &str,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+) -> AnyElement {
+    let store_disc = store.clone();
+    div()
+        .w_full()
+        .h(px(30.0))
+        .px(px(16.0))
+        .bg(theme.accent)
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.text_on_accent)
+                .child(format!("📡 Playing on {device_name}")),
+        )
+        .child(
+            div()
+                .id("connect-banner-disconnect")
+                .px(px(10.0))
+                .py(px(2.0))
+                .rounded(px(999.0))
+                .bg(theme.bg_canvas)
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .text_color(theme.text_primary)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    store_disc.update(cx, |s, cx| s.disconnect_remote(cx));
+                })
+                .child("Disconnect"),
+        )
         .into_any_element()
 }
 

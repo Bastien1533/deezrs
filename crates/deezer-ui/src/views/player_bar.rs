@@ -129,6 +129,9 @@ pub fn render_player_bar<V: 'static>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let (
+        cur_title,
+        cur_artist,
+        cur_art,
         current_track,
         state,
         pos_ms,
@@ -143,31 +146,77 @@ pub fn render_player_bar<V: 'static>(
         source_label,
         overlay_eq,
         queue_open,
+        connect_highlight,
     ) = {
         let s = store.read(cx);
         let clk = s.playback_clock.read(cx);
-        let cur = s.model.queue.current().cloned();
-        let is_fav = cur
-            .as_ref()
-            .is_some_and(|t| s.model.favorite_ids.contains(&t.id));
+        let (
+            cur_track_title,
+            cur_track_artist,
+            cur_track_art,
+            track_for_fav,
+            is_fav,
+            repeat,
+            shuffle,
+            volume,
+            connect_active,
+        ) = if let Some(ref rs) = s.model.connect_remote_state {
+            let rt = rs.track.as_ref();
+            let rep = match rs.repeat.as_str() {
+                "all" => RepeatMode::All,
+                "one" => RepeatMode::One,
+                _ => RepeatMode::Off,
+            };
+            (
+                rt.map(|t| t.title.clone()),
+                rt.map(|t| t.artist.clone()),
+                rt.map(|t| t.artwork_url.clone()).unwrap_or_default(),
+                None,
+                false,
+                rep,
+                rs.shuffle,
+                (rs.volume as f32).clamp(0.0, 1.0),
+                true,
+            )
+        } else {
+            let cur = s.model.queue.current().cloned();
+            let is_fav = cur
+                .as_ref()
+                .is_some_and(|t| s.model.favorite_ids.contains(&t.id));
+            (
+                cur.as_ref().map(|t| t.name.clone()),
+                cur.as_ref().map(|t| t.artist_line()),
+                cur.as_ref().map(|t| t.artwork_url.clone()).unwrap_or_default(),
+                cur,
+                is_fav,
+                s.model.queue.repeat(),
+                s.model.queue.is_shuffled(),
+                s.model.volume,
+                s.model.connect_active_device.is_some(),
+            )
+        };
         let fmt = s.model.current_format.as_ref();
         let label = fmt.map(quality_badge_label).unwrap_or("MP3 320").to_string();
         let hi_res = fmt.is_some_and(|f| f.is_hi_res());
         (
-            cur,
+            cur_track_title,
+            cur_track_artist,
+            cur_track_art,
+            track_for_fav,
             clk.playback_state,
             clk.position_ms,
             clk.duration_ms,
-            s.model.volume,
+            volume,
             s.model.muted,
-            s.model.queue.repeat(),
-            s.model.queue.is_shuffled(),
+            repeat,
+            shuffle,
             is_fav,
             label,
             hi_res,
             s.model.current_source_label.clone(),
             matches!(s.model.overlay, OverlayState::SoundPopover),
             matches!(s.model.overlay, OverlayState::QueueOverlay(_)),
+            matches!(s.model.overlay, OverlayState::ConnectPicker) || connect_active,
         )
     };
 
@@ -211,10 +260,10 @@ pub fn render_player_bar<V: 'static>(
                         });
                     })
                     .child(cover_box(
-                        current_track.as_ref().map(|t| t.artwork_url.as_str()).unwrap_or(""),
+                        &cur_art,
                         42.0,
                         6.0,
-                        current_track.as_ref().map(|t| t.name.as_str()).unwrap_or("♪"),
+                        cur_title.as_deref().unwrap_or("♪"),
                         theme,
                         store,
                         cx,
@@ -231,9 +280,8 @@ pub fn render_player_bar<V: 'static>(
                                     .text_color(theme.text_primary)
                                     .truncate()
                                     .child(
-                                        current_track
-                                            .as_ref()
-                                            .map(|t| t.name.clone())
+                                        cur_title
+                                            .clone()
                                             .unwrap_or_else(|| "Nothing playing".into()),
                                     ),
                             )
@@ -243,9 +291,8 @@ pub fn render_player_bar<V: 'static>(
                                     .text_color(theme.text_secondary)
                                     .truncate()
                                     .child(
-                                        current_track
-                                            .as_ref()
-                                            .map(|t| t.artist_line())
+                                        cur_artist
+                                            .clone()
                                             .unwrap_or_else(|| "deezrs · MP3 320".into()),
                                     ),
                             ),
@@ -296,6 +343,7 @@ pub fn render_player_bar<V: 'static>(
     let store_vol = store.clone();
     let store_vol_drag = store.clone();
     let store_sound = store.clone();
+    let store_connect = store.clone();
     let store_lyr = store.clone();
 
     let seek_bounds_paint = Rc::clone(seek_bounds);
@@ -347,10 +395,10 @@ pub fn render_player_bar<V: 'static>(
                             });
                         })
                         .child(cover_box(
-                            current_track.as_ref().map(|t| t.artwork_url.as_str()).unwrap_or(""),
+                            &cur_art,
                             layout.cover_size,
                             6.0,
-                            current_track.as_ref().map(|t| t.name.as_str()).unwrap_or("♪"),
+                            cur_title.as_deref().unwrap_or("♪"),
                             theme,
                             store,
                             cx,
@@ -369,9 +417,7 @@ pub fn render_player_bar<V: 'static>(
                                 .text_color(theme.text_primary)
                                 .truncate()
                                 .child(
-                                    current_track
-                                        .as_ref()
-                                        .map(|t| t.name.clone())
+                                    cur_title
                                         .unwrap_or_else(|| "Select a track".into()),
                                 ),
                         )
@@ -381,9 +427,7 @@ pub fn render_player_bar<V: 'static>(
                                 .text_color(theme.text_secondary)
                                 .truncate()
                                 .child(
-                                    current_track
-                                        .as_ref()
-                                        .map(|t| t.artist_line())
+                                    cur_artist
                                         .unwrap_or_else(|| "OpenDeezer Rust Engine".into()),
                                 ),
                         ),
@@ -513,6 +557,8 @@ pub fn render_player_bar<V: 'static>(
                                     }
                                 })
                                 .id("pb-seek-track")
+                                .group("pb-seek")
+                                .relative()
                                 .flex_1()
                                 .min_w(px(48.0))
                                 .h(px(18.0))
@@ -546,16 +592,30 @@ pub fn render_player_bar<V: 'static>(
                                     div()
                                         .w_full()
                                         .h(px(4.0))
-                                        .rounded(px(2.0))
+                                        .group_hover("pb-seek", |s| s.h(px(6.0)))
+                                        .rounded(px(3.0))
                                         .bg(theme.border_strong)
                                         .overflow_hidden()
                                         .child(
                                             div()
                                                 .w(relative(progress))
                                                 .h_full()
-                                                .rounded(px(2.0))
+                                                .rounded(px(3.0))
                                                 .bg(theme.accent),
                                         ),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(4.0))
+                                        .left(relative(progress))
+                                        .ml(px(-5.0))
+                                        .w(px(10.0))
+                                        .h(px(10.0))
+                                        .rounded(px(5.0))
+                                        .bg(theme.text_primary)
+                                        .opacity(0.0)
+                                        .group_hover("pb-seek", |s| s.opacity(1.0)),
                                 ),
                         )
                         .child(
@@ -615,6 +675,8 @@ pub fn render_player_bar<V: 'static>(
                                 }
                             })
                             .id("pb-vol-slider")
+                            .group("pb-vol")
+                            .relative()
                             .w(px(layout.volume_slider_w))
                             .h(px(18.0))
                             .flex()
@@ -648,19 +710,39 @@ pub fn render_player_bar<V: 'static>(
                                 div()
                                     .w_full()
                                     .h(px(4.0))
-                                    .rounded(px(2.0))
+                                    .group_hover("pb-vol", |s| s.h(px(6.0)))
+                                    .rounded(px(3.0))
                                     .bg(theme.border_strong)
                                     .overflow_hidden()
                                     .child(
                                         div()
                                             .w(relative(volume.clamp(0.0, 1.0)))
                                             .h_full()
-                                            .rounded(px(2.0))
+                                            .rounded(px(3.0))
                                             .bg(theme.text_primary),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.0))
+                                    .left(relative(volume.clamp(0.0, 1.0)))
+                                    .ml(px(-5.0))
+                                    .w(px(10.0))
+                                    .h(px(10.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.text_primary)
+                                    .opacity(0.0)
+                                    .group_hover("pb-vol", |s| s.opacity(1.0)),
                             ),
                     )
                 })
+                .child(
+                    icon_button("pb-connect", "📡", 30.0, connect_highlight, theme)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            store_connect.update(cx, |s, cx| s.open_connect_picker(cx));
+                        }),
+                )
                 .child(
                     icon_button("pb-sound-pop", "🎚", 30.0, overlay_eq, theme)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {

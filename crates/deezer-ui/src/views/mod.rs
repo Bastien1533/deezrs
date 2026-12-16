@@ -2,6 +2,7 @@
 
 pub mod artist;
 pub mod components;
+pub mod connect;
 pub mod detail;
 pub mod downloads;
 pub mod home;

@@ -7,7 +7,10 @@ pub mod state;
 pub mod theme;
 pub mod views;
 
-pub use artwork::{ArtworkCache, DEFAULT_ARTWORK_MAX_BYTES, DEFAULT_ARTWORK_MAX_ENTRIES, LruBudget};
+pub use artwork::{
+    ArtworkCache, ArtworkLookup, DEFAULT_ARTWORK_MAX_BYTES, DEFAULT_ARTWORK_MAX_ENTRIES,
+    DEFAULT_DISK_THUMB_MAX_BYTES, DiskThumbCache, LruBudget, select_cover_tier,
+};
 pub use layout::{Breakpoint, SafeAreaInsets};
 pub use platform::{MemoryPlatform, PlatformCapabilities, UiSettings};
 pub use state::{

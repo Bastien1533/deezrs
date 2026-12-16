@@ -3,13 +3,17 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use deezer_audio::dsp::{EqConfig, EqPreset};
+use deezer_audio::dsp::{EQ_FREQS, EqConfig, EqPreset};
 use deezer_audio::output::AudioDevice;
 use deezer_audio::player::{AudioEvent, AudioPlayer, PlaybackState};
+use deezer_connect::{
+    ConnectAccount, ConnectHost, ControlCommands, ControlConfig, ControlEvent, ControlServer,
+    ControlState, ControlTrack, Device, EqBridge, EqState, HostConfig, RemoteClient, discover,
+};
 use deezer_core::cache::MediaCache;
 use deezer_core::client::DeezerClient;
 use deezer_core::downloader::{
@@ -24,12 +28,12 @@ use deezer_core::queue::{PlayQueue, RepeatMode};
 use deezer_core::tagger::{RetagFields, refresh_tags_merge, read_isrc};
 use gpui::{AppContext, Context, Entity, Render, Window};
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::artwork::ArtworkCache;
 use crate::layout::SafeAreaInsets;
 use crate::platform::{PlatformCapabilities, UiSettings};
-use crate::theme::{ThemeMode, format_speed_bps};
+use crate::theme::{ThemeMode, format_speed_bps, quality_badge_label};
 
 /// Top-level route inside the Deezer UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +166,7 @@ pub enum OverlayState {
     QueueOverlay(NowPlayingTab),
     SoundPopover,
     RecentSearches,
+    ConnectPicker,
     TrackContextMenu(Box<Track>),
 }
 
@@ -251,6 +256,8 @@ pub struct AppModel {
     pub downloads_tab: DownloadsTab,
     pub sidebar_collapsed: bool,
     pub safe_area: SafeAreaInsets,
+    pub scale_factor: f32,
+    pub route_transition_seq: u64,
 
     pub charts: Option<Chart>,
     pub flow_tracks: Vec<Track>,
@@ -289,6 +296,16 @@ pub struct AppModel {
     pub settings: UiSettings,
     pub carousel_offset_recent: usize,
     pub carousel_offset_charts: usize,
+
+    // OpenDeezer Connect state
+    pub connect_host_running: bool,
+    pub connect_host_addr: String,
+    pub connect_pairing_code: Option<String>,
+    pub connect_devices: Vec<Device>,
+    pub connect_scanning: bool,
+    pub connect_active_device: Option<Device>,
+    pub connect_remote_state: Option<ControlState>,
+    pub connect_error: Option<String>,
 }
 
 impl AppModel {
@@ -328,6 +345,8 @@ impl AppModel {
             downloads_tab: DownloadsTab::Queue,
             sidebar_collapsed: false,
             safe_area: SafeAreaInsets::default(),
+            scale_factor: 1.0,
+            route_transition_seq: 0,
             charts: None,
             flow_tracks: Vec::new(),
             flow_active: false,
@@ -360,6 +379,14 @@ impl AppModel {
             settings,
             carousel_offset_recent: 0,
             carousel_offset_charts: 0,
+            connect_host_running: false,
+            connect_host_addr: String::new(),
+            connect_pairing_code: None,
+            connect_devices: Vec::new(),
+            connect_scanning: false,
+            connect_active_device: None,
+            connect_remote_state: None,
+            connect_error: None,
         }
     }
 
@@ -674,6 +701,36 @@ impl AppModel {
     }
 }
 
+enum InboundConnectCmd {
+    PlayPause,
+    Next,
+    Prev,
+    Stop,
+    Restart,
+    CycleRepeat,
+    SetRepeat(String),
+    ToggleShuffle,
+    SetShuffle(bool),
+    Seek(i64),
+    SetVolume(f64),
+    PlayTrack(String),
+    PlayPlaylist(String),
+    PlayAlbum(String),
+    PlayMixTrack(String),
+    PlayMixArtist(String),
+    QueueAdd { id: String, next: bool },
+    QueueJump(usize),
+    QueueRemove(usize),
+    QueueMove { from: usize, to: usize },
+    SetSleep { minutes: u32, end_of_track: bool },
+    CancelSleep,
+    SetEqEnabled(bool),
+    SetEqMono(bool),
+    SetEqPreamp(f64),
+    SetEqPreset(String),
+    SetEqBand { band: usize, db: f64 },
+}
+
 /// GPUI entity bridging async Tokio operations and event streams into views.
 pub struct AppStore {
     pub model: AppModel,
@@ -688,6 +745,14 @@ pub struct AppStore {
     pub artwork: Arc<ArtworkCache>,
     pub media_sync_tx: Option<mpsc::UnboundedSender<MediaSyncSnapshot>>,
     play_seq: Arc<AtomicU64>,
+    connect_status_snap: Arc<RwLock<ControlState>>,
+    connect_account_snap: Arc<RwLock<ConnectAccount>>,
+    connect_eq_snap: Arc<RwLock<EqState>>,
+    connect_host: Arc<tokio::sync::Mutex<Option<ConnectHost>>>,
+    connect_server: Arc<RwLock<Option<Arc<ControlServer>>>>,
+    connect_cmd_tx: mpsc::UnboundedSender<InboundConnectCmd>,
+    remote_client: Option<RemoteClient>,
+    remote_sse_cancel: Option<watch::Sender<bool>>,
 }
 
 impl AppStore {
@@ -741,7 +806,19 @@ impl AppStore {
             duration_ms: 0,
             playback_state: model.playback_state,
         });
-        let artwork = Arc::new(ArtworkCache::new(Some(cx.svg_renderer())));
+        let thumb_dir = platform.cache_dir().join("artwork");
+        let artwork = Arc::new(ArtworkCache::new(Some(cx.svg_renderer()), Some(thumb_dir)));
+        let (connect_cmd_tx, mut connect_cmd_rx) = mpsc::unbounded_channel();
+
+        let connect_status_snap = Arc::new(RwLock::new(build_control_state(&model)));
+        let connect_account_snap = Arc::new(RwLock::new(ConnectAccount {
+            user_id: model.account.user_id.clone(),
+            name: model.account.name.clone(),
+            offer: model.account.offer.clone(),
+        }));
+        let connect_eq_snap = Arc::new(RwLock::new(build_eq_state(&model.eq_config)));
+        let connect_host = Arc::new(tokio::sync::Mutex::new(None));
+        let connect_server = Arc::new(RwLock::new(None));
 
         let store = Self {
             model,
@@ -756,11 +833,38 @@ impl AppStore {
             artwork,
             media_sync_tx,
             play_seq: Arc::new(AtomicU64::new(0)),
+            connect_status_snap,
+            connect_account_snap,
+            connect_eq_snap,
+            connect_host,
+            connect_server,
+            connect_cmd_tx,
+            remote_client: None,
+            remote_sse_cancel: None,
         };
 
         store.start_audio_event_loop(cx);
         store.start_artwork_event_loop(cx);
         store.scan_local_downloads_async(cx);
+
+        cx.spawn(async move |this, cx| {
+            while let Some(cmd) = connect_cmd_rx.recv().await {
+                if this
+                    .update(cx, |store, cx| store.handle_inbound_connect_cmd(cmd, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        if store.model.settings.connect_host_enabled {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |store, cx| store.start_connect_host(cx));
+            })
+            .detach();
+        }
 
         // Kick off public charts immediately and attempt auto-login if ARL exists.
         if let Some(arl) = store.model.settings.arl.clone()
@@ -786,34 +890,64 @@ impl AppStore {
     }
 
     fn sync_clock(&self, cx: &mut gpui::App) {
-        let pos = self.model.position_ms;
-        let dur = self.model.duration_ms;
-        let state = self.model.playback_state;
+        let (pos, dur, state) = if let Some(ref rs) = self.model.connect_remote_state {
+            (
+                rs.position_ms.max(0) as u64,
+                rs.duration_ms.max(0) as u64,
+                playback_state_from_wire(&rs.state),
+            )
+        } else {
+            (
+                self.model.position_ms,
+                self.model.duration_ms,
+                self.model.playback_state,
+            )
+        };
         self.playback_clock.update(cx, |clk, cx| {
             clk.position_ms = pos;
             clk.duration_ms = dur;
             clk.playback_state = state;
             cx.notify();
         });
+        self.sync_connect_host(false);
+    }
+
+    fn sync_connect_host(&self, notify_sse: bool) {
+        *self.connect_status_snap.write().expect("status snap") =
+            build_control_state(&self.model);
+        *self.connect_account_snap.write().expect("acct snap") = ConnectAccount {
+            user_id: self.model.account.user_id.clone(),
+            name: self.model.account.name.clone(),
+            offer: self.model.account.offer.clone(),
+        };
+        *self.connect_eq_snap.write().expect("eq snap") =
+            build_eq_state(&self.model.eq_config);
+        if notify_sse && let Some(srv) = self.connect_server.read().expect("srv").as_ref() {
+            srv.notify_state_changed();
+        }
     }
 
     fn start_artwork_event_loop(&self, cx: &mut Context<Self>) {
         let mut rx = self.artwork.subscribe();
         cx.spawn(async move |this, cx| {
             let mut last_notify = std::time::Instant::now() - Duration::from_secs(1);
+            let min_interval = Duration::from_millis(60);
             while let Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
                 rx.recv().await
             {
+                let elapsed = last_notify.elapsed();
+                if elapsed < min_interval {
+                    cx.background_executor()
+                        .timer(min_interval - elapsed)
+                        .await;
+                }
                 while rx.try_recv().is_ok() {}
-                let should_notify = last_notify.elapsed() >= Duration::from_millis(100);
                 let res = this.update(cx, |store, cx| {
                     for img in store.artwork.take_evicted() {
                         cx.drop_image(img, None);
                     }
-                    if should_notify {
-                        last_notify = std::time::Instant::now();
-                        cx.notify();
-                    }
+                    last_notify = std::time::Instant::now();
+                    cx.notify();
                 });
                 if res.is_err() {
                     break;
@@ -831,10 +965,20 @@ impl AppStore {
                     Ok(ev) => {
                         let res = this.update(cx, |store, cx| {
                             let is_tick = matches!(ev, AudioEvent::PositionTick { .. });
-                            let is_finished = matches!(ev, AudioEvent::TrackFinished { .. });
+                            let finished_track_id = match &ev {
+                                AudioEvent::TrackFinished { track_id } => Some(track_id.clone()),
+                                _ => None,
+                            };
+                            let is_finished = finished_track_id.is_some();
                             let is_transitioned =
                                 matches!(ev, AudioEvent::PreloadedTransitioned { .. });
                             let next_track = store.model.apply_audio_event(ev);
+                            if let Some(tid) = finished_track_id
+                                && let Some(srv) =
+                                    store.connect_server.read().expect("srv").as_ref()
+                            {
+                                srv.notify_finished(&tid);
+                            }
                             if let Some(track) = next_track {
                                 store.start_track_stream(track, cx);
                             } else if is_finished && store.model.flow_active {
@@ -846,6 +990,9 @@ impl AppStore {
                                 }
                                 store.sync_media_controls();
                                 store.sync_clock(cx);
+                                if !is_tick {
+                                    store.sync_connect_host(true);
+                                }
                             }
                             let lyrics_visible = matches!(
                                 store.model.overlay,
@@ -967,6 +1114,7 @@ impl AppStore {
             }
             _ => {}
         }
+        self.model.route_transition_seq = self.model.route_transition_seq.wrapping_add(1);
         self.model.nav.navigate(route);
         cx.notify();
     }
@@ -974,6 +1122,7 @@ impl AppStore {
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.model.nav.go_back().is_some() {
             self.model.overlay = OverlayState::None;
+            self.model.route_transition_seq = self.model.route_transition_seq.wrapping_add(1);
             cx.notify();
         }
     }
@@ -981,6 +1130,7 @@ impl AppStore {
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
         if self.model.nav.go_forward().is_some() {
             self.model.overlay = OverlayState::None;
+            self.model.route_transition_seq = self.model.route_transition_seq.wrapping_add(1);
             cx.notify();
         }
     }
@@ -1469,13 +1619,82 @@ impl AppStore {
         .detach();
     }
 
+    pub fn play_album_id(&mut self, album_id: String, name: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.album_tracks(&album_id).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                if let Ok(Ok(tracks)) = res {
+                    let label = if name.is_empty() {
+                        "Album".to_string()
+                    } else {
+                        name
+                    };
+                    store.play_tracks(tracks, 0, label, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn play_playlist_id(&mut self, playlist_id: String, name: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.playlist_tracks(&playlist_id).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                if let Ok(Ok(tracks)) = res {
+                    let label = if name.is_empty() {
+                        "Playlist".to_string()
+                    } else {
+                        name
+                    };
+                    store.play_tracks(tracks, 0, label, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn play_track_id(&mut self, track_id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.track(&track_id).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                if let Ok(Ok(t)) = res {
+                    store.play_single_track(t, "Connect", cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
+        if let Some(rc) = self.remote_client.clone() {
+            self.dispatch_remote_cmd(cx, async move { rc.play_pause().await });
+            return;
+        }
         match self.model.playback_state {
             PlaybackState::Playing | PlaybackState::Paused => {
                 self.player.toggle_pause();
                 self.model.playback_state = self.player.state();
                 self.sync_media_controls();
                 self.sync_clock(cx);
+                self.sync_connect_host(true);
                 cx.notify();
             }
             PlaybackState::Stopped | PlaybackState::Errored => {
@@ -1488,16 +1707,25 @@ impl AppStore {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(rc) = self.remote_client.clone() {
+            self.dispatch_remote_cmd(cx, async move { rc.stop().await });
+            return;
+        }
         self.play_seq.fetch_add(1, Ordering::AcqRel);
         self.player.stop();
         self.model.playback_state = PlaybackState::Stopped;
         self.model.position_ms = 0;
         self.sync_media_controls();
         self.sync_clock(cx);
+        self.sync_connect_host(true);
         cx.notify();
     }
 
     pub fn next_track(&mut self, cx: &mut Context<Self>) {
+        if let Some(rc) = self.remote_client.clone() {
+            self.dispatch_remote_cmd(cx, async move { rc.next().await });
+            return;
+        }
         if let Some(track) = self.model.queue.skip_next().cloned() {
             self.start_track_stream(track, cx);
         } else if self.model.flow_active {
@@ -1508,6 +1736,10 @@ impl AppStore {
     }
 
     pub fn prev_track(&mut self, cx: &mut Context<Self>) {
+        if let Some(rc) = self.remote_client.clone() {
+            self.dispatch_remote_cmd(cx, async move { rc.prev().await });
+            return;
+        }
         if self.model.position_ms > 3000 {
             self.seek_ms(0, cx);
             return;
@@ -1548,18 +1780,30 @@ impl AppStore {
     }
 
     pub fn seek_ms(&mut self, ms: u64, cx: &mut Context<Self>) {
+        if let Some(rc) = self.remote_client.clone() {
+            let target = ms as i64;
+            self.dispatch_remote_cmd(cx, async move { rc.seek_ms(target).await });
+            return;
+        }
         self.player.seek_ms(ms);
         self.model.position_ms = ms;
         self.sync_media_controls();
         self.sync_clock(cx);
+        self.sync_connect_host(true);
         cx.notify();
     }
 
     pub fn set_volume(&mut self, v: f32, cx: &mut Context<Self>) {
+        if let Some(rc) = self.remote_client.clone() {
+            let vf = f64::from(v.clamp(0.0, 1.0));
+            self.dispatch_remote_cmd(cx, async move { rc.set_volume(vf).await });
+            return;
+        }
         self.model.set_volume(v);
         self.player.set_volume(self.model.volume);
         self.persist_settings();
         self.sync_media_controls();
+        self.sync_connect_host(true);
         cx.notify();
     }
 
@@ -1567,21 +1811,32 @@ impl AppStore {
         let vol = self.model.toggle_mute();
         self.player.set_volume(vol);
         self.sync_media_controls();
+        self.sync_connect_host(true);
         cx.notify();
     }
 
     pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        if let Some(rc) = self.remote_client.clone() {
+            self.dispatch_remote_cmd(cx, async move { rc.cycle_repeat().await });
+            return;
+        }
         self.model.cycle_repeat();
         self.persist_settings();
         self.preload_next_track(cx);
+        self.sync_connect_host(true);
         cx.notify();
     }
 
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        if let Some(rc) = self.remote_client.clone() {
+            self.dispatch_remote_cmd(cx, async move { rc.toggle_shuffle().await });
+            return;
+        }
         self.model.toggle_shuffle();
         self.persist_settings();
         self.sync_media_controls();
         self.preload_next_track(cx);
+        self.sync_connect_host(true);
         cx.notify();
     }
 
@@ -1840,6 +2095,12 @@ impl AppStore {
         .detach();
     }
 
+    pub fn toggle_reduced_motion(&mut self, cx: &mut Context<Self>) {
+        self.model.settings.reduced_motion = !self.model.settings.reduced_motion;
+        self.persist_settings();
+        cx.notify();
+    }
+
     // -------------------------------------------------------------------------
     // Library Favorites & Playlists
     // -------------------------------------------------------------------------
@@ -2067,6 +2328,607 @@ impl AppStore {
             });
         })
         .detach();
+    }
+
+    // -------------------------------------------------------------------------
+    // OpenDeezer Connect (Host & Remote Client)
+    // -------------------------------------------------------------------------
+
+    pub fn open_connect_picker(&mut self, cx: &mut Context<Self>) {
+        self.model.overlay = match self.model.overlay {
+            OverlayState::ConnectPicker => OverlayState::None,
+            _ => {
+                self.scan_connect_devices(cx);
+                OverlayState::ConnectPicker
+            }
+        };
+        cx.notify();
+    }
+
+    pub fn scan_connect_devices(&mut self, cx: &mut Context<Self>) {
+        self.model.connect_scanning = true;
+        self.model.connect_error = None;
+        cx.notify();
+
+        let self_port = self
+            .model
+            .connect_host_addr
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .unwrap_or(0);
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { discover(Duration::from_millis(1600), self_port, &[]).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                store.model.connect_scanning = false;
+                match res {
+                    Ok(Ok(devs)) => store.model.connect_devices = devs,
+                    Ok(Err(e)) => store.model.connect_error = Some(e.to_string()),
+                    Err(e) => store.model.connect_error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn connect_to_device(&mut self, device: Device, cx: &mut Context<Self>) {
+        self.disconnect_remote(cx);
+
+        let token = self.model.settings.connect_token.clone();
+        let account_id = self.model.account.user_id.clone();
+        let rc = RemoteClient::new(&device.addr, token, account_id);
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.remote_sse_cancel = Some(cancel_tx);
+        self.remote_client = Some(rc.clone());
+        self.model.connect_active_device = Some(device);
+        self.model.connect_error = None;
+        self.model.overlay = OverlayState::None;
+        cx.notify();
+
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let status_res = handle.spawn({
+                let rc2 = rc.clone();
+                async move { rc2.status().await }
+            });
+            if let Ok(Ok(st)) = status_res.await {
+                let _ = this.update(cx, |store, cx| {
+                    store.apply_remote_state(st, cx);
+                });
+            }
+
+            let events_res = handle
+                .spawn(async move { rc.events(cancel_rx).await })
+                .await;
+            let Ok(Ok(mut rx)) = events_res else {
+                let _ = this.update(cx, |store, cx| {
+                    store.model.connect_error = Some("Failed to subscribe to remote device".into());
+                    cx.notify();
+                });
+                return;
+            };
+
+            while let Some(ev) = rx.recv().await {
+                let updated = this.update(cx, |store, cx| {
+                    if store.model.connect_active_device.is_none() {
+                        return;
+                    }
+                    if let ControlEvent::State(st) = ev {
+                        store.apply_remote_state(*st, cx);
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn disconnect_remote(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.remote_sse_cancel.take() {
+            let _ = cancel.send(true);
+        }
+        self.remote_client = None;
+        self.model.connect_active_device = None;
+        self.model.connect_remote_state = None;
+        self.sync_clock(cx);
+        cx.notify();
+    }
+
+    fn apply_remote_state(&mut self, st: ControlState, cx: &mut Context<Self>) {
+        self.model.volume = (st.volume as f32).clamp(0.0, 1.0);
+        self.model.connect_remote_state = Some(st);
+        self.sync_clock(cx);
+        cx.notify();
+    }
+
+    fn dispatch_remote_cmd<F>(&self, cx: &mut Context<Self>, fut: F)
+    where
+        F: std::future::Future<Output = deezer_connect::Result<ControlState>> + Send + 'static,
+    {
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle.spawn(fut).await;
+            let _ = this.update(cx, |store, cx| {
+                match res {
+                    Ok(Ok(st)) => store.apply_remote_state(st, cx),
+                    Ok(Err(e)) => {
+                        store.model.connect_error = Some(e.to_string());
+                        cx.notify();
+                    }
+                    Err(_) => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_connect_host(&mut self, cx: &mut Context<Self>) {
+        if self.model.connect_host_running {
+            self.stop_connect_host(cx);
+        } else {
+            self.start_connect_host(cx);
+        }
+    }
+
+    pub fn set_connect_auth_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.model.settings.connect_auth_mode = mode.to_string();
+        self.persist_settings();
+        if self.model.connect_host_running {
+            self.start_connect_host(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn start_connect_host(&mut self, cx: &mut Context<Self>) {
+        self.sync_connect_host(false);
+        self.model.settings.connect_host_enabled = true;
+        self.persist_settings();
+
+        let auth_mode = self.model.settings.connect_auth_mode.clone();
+        let port = if self.model.settings.connect_port == 0 {
+            7654
+        } else {
+            self.model.settings.connect_port
+        };
+        let (addr, token, same_account_only, web_remote) = match auth_mode.as_str() {
+            "none" | "localhost" => (format!("127.0.0.1:{port}"), String::new(), false, false),
+            "token" => {
+                let tok = if self.model.settings.connect_token.is_empty() {
+                    let generated = format!("dz-{:016x}", std::process::id() as u64 ^ 0x5a5a_1234);
+                    self.model.settings.connect_token = generated.clone();
+                    self.persist_settings();
+                    generated
+                } else {
+                    self.model.settings.connect_token.clone()
+                };
+                (format!("0.0.0.0:{port}"), tok, false, false)
+            }
+            "session" => (format!("0.0.0.0:{port}"), String::new(), false, true),
+            _ => (format!("0.0.0.0:{port}"), String::new(), true, false),
+        };
+
+        let status_snap = Arc::clone(&self.connect_status_snap);
+        let acct_snap = Arc::clone(&self.connect_account_snap);
+        let eq_snap = Arc::clone(&self.connect_eq_snap);
+        let tx = self.connect_cmd_tx.clone();
+        let cmds = build_connect_commands(tx.clone());
+        let eq_bridge = build_connect_eq_bridge(eq_snap, tx);
+        let dz = self.client.clone();
+        let host_arc = Arc::clone(&self.connect_host);
+        let srv_arc = Arc::clone(&self.connect_server);
+        let fallback_name = if self.model.account.name.is_empty() {
+            "deezrs".to_string()
+        } else {
+            self.model.account.name.clone()
+        };
+
+        let mut host = ConnectHost::new(
+            HostConfig {
+                control: ControlConfig {
+                    addr,
+                    token,
+                    same_account_only,
+                    web_remote,
+                },
+                name: fallback_name,
+                client: "deezrs".to_string(),
+                device: "deezrs Desktop".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+            },
+            Arc::new(move || status_snap.read().expect("status snap").clone()),
+            Some(Arc::new(move || acct_snap.read().expect("acct snap").clone())),
+            cmds,
+            Some(eq_bridge),
+            dz,
+        );
+
+        let pairing_code = if web_remote {
+            Some(host.server().enable_pairing())
+        } else {
+            None
+        };
+        let srv_handle = Arc::clone(host.server());
+
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move {
+                    let mut g = host_arc.lock().await;
+                    if let Some(mut old) = g.take() {
+                        old.close().await;
+                    }
+                    let start_res = host.start().await;
+                    let bound = host.addr();
+                    match start_res {
+                        Ok(()) | Err(deezer_connect::ConnectError::AdvertisePartial { .. }) => {
+                            *srv_arc.write().expect("srv") = Some(srv_handle);
+                            *g = Some(host);
+                            Ok::<_, deezer_connect::ConnectError>(bound)
+                        }
+                        Err(e) => {
+                            host.close().await;
+                            Err(e)
+                        }
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |store, cx| {
+                match res {
+                    Ok(Ok(bound)) => {
+                        store.model.connect_host_running = true;
+                        store.model.connect_host_addr = bound;
+                        store.model.connect_pairing_code = pairing_code;
+                        store.model.connect_error = None;
+                    }
+                    Ok(Err(e)) => {
+                        store.model.connect_host_running = false;
+                        store.model.connect_error = Some(e.to_string());
+                    }
+                    Err(e) => {
+                        store.model.connect_host_running = false;
+                        store.model.connect_error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn stop_connect_host(&mut self, cx: &mut Context<Self>) {
+        self.model.settings.connect_host_enabled = false;
+        self.persist_settings();
+        self.model.connect_host_running = false;
+        self.model.connect_host_addr.clear();
+        self.model.connect_pairing_code = None;
+        *self.connect_server.write().expect("srv") = None;
+        cx.notify();
+
+        let host_arc = Arc::clone(&self.connect_host);
+        let handle = self.tokio.clone();
+        cx.spawn(async move |_, _| {
+            let _ = handle
+                .spawn(async move {
+                    if let Some(mut h) = host_arc.lock().await.take() {
+                        h.close().await;
+                    }
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn regenerate_pairing_code(&mut self, cx: &mut Context<Self>) {
+        let code = self
+            .connect_server
+            .read()
+            .expect("srv")
+            .as_ref()
+            .map(|srv| srv.enable_pairing());
+        if let Some(c) = code {
+            self.model.connect_pairing_code = Some(c);
+            cx.notify();
+        }
+    }
+
+    fn handle_inbound_connect_cmd(&mut self, cmd: InboundConnectCmd, cx: &mut Context<Self>) {
+        match cmd {
+            InboundConnectCmd::PlayPause => self.toggle_play_pause(cx),
+            InboundConnectCmd::Next => self.next_track(cx),
+            InboundConnectCmd::Prev => self.prev_track(cx),
+            InboundConnectCmd::Stop => self.stop(cx),
+            InboundConnectCmd::Restart => self.seek_ms(0, cx),
+            InboundConnectCmd::CycleRepeat => self.cycle_repeat(cx),
+            InboundConnectCmd::SetRepeat(mode) => {
+                self.model.queue.set_repeat(repeat_mode_from_wire(&mode));
+                self.model.settings.repeat_mode = self.model.queue.repeat();
+                self.persist_settings();
+                self.preload_next_track(cx);
+                self.sync_connect_host(true);
+                cx.notify();
+            }
+            InboundConnectCmd::ToggleShuffle => self.toggle_shuffle(cx),
+            InboundConnectCmd::SetShuffle(on) => {
+                if self.model.queue.is_shuffled() != on {
+                    self.toggle_shuffle(cx);
+                }
+            }
+            InboundConnectCmd::Seek(ms) => self.seek_ms(ms.max(0) as u64, cx),
+            InboundConnectCmd::SetVolume(v) => self.set_volume(v as f32, cx),
+            InboundConnectCmd::PlayTrack(id) => self.play_track_id(id, cx),
+            InboundConnectCmd::PlayPlaylist(id) => self.play_playlist_id(id, String::new(), cx),
+            InboundConnectCmd::PlayAlbum(id) => self.play_album_id(id, String::new(), cx),
+            InboundConnectCmd::PlayMixTrack(id) => {
+                self.start_track_mix(id, "Connect".to_string(), cx);
+            }
+            InboundConnectCmd::PlayMixArtist(id) => {
+                self.start_artist_mix(id, "Connect".to_string(), cx);
+            }
+            InboundConnectCmd::QueueAdd { id, next } => {
+                if let Some(client) = self.client.clone() {
+                    let handle = self.tokio.clone();
+                    cx.spawn(async move |this, cx| {
+                        let res = handle
+                            .spawn(async move { client.track(&id).await })
+                            .await;
+                        let _ = this.update(cx, |store, cx| {
+                            if let Ok(Ok(t)) = res {
+                                if next {
+                                    store.add_next_in_queue(t, cx);
+                                } else {
+                                    store.append_to_queue(t, cx);
+                                }
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            }
+            InboundConnectCmd::QueueJump(idx) => self.jump_queue(idx, cx),
+            InboundConnectCmd::QueueRemove(idx) => self.remove_queue_index(idx, cx),
+            InboundConnectCmd::QueueMove { from, to } => self.move_queue_item(from, to, cx),
+            InboundConnectCmd::SetSleep {
+                minutes,
+                end_of_track,
+            } => {
+                self.set_sleep_timer(Some(u64::from(minutes)), end_of_track, cx);
+            }
+            InboundConnectCmd::CancelSleep => self.set_sleep_timer(None, false, cx),
+            InboundConnectCmd::SetEqEnabled(on) => self.set_eq_enabled(on, cx),
+            InboundConnectCmd::SetEqMono(on) => self.set_mono_downmix(on, cx),
+            InboundConnectCmd::SetEqPreamp(db) => {
+                self.player.set_eq_preamp(db);
+                self.model.eq_config = self.player.eq_config();
+                self.model.settings.eq_preamp_db = db;
+                self.persist_settings();
+                self.sync_connect_host(true);
+                cx.notify();
+            }
+            InboundConnectCmd::SetEqPreset(name) => {
+                if let Ok(preset) = EqPreset::parse(&name) {
+                    self.set_eq_preset(preset, cx);
+                }
+            }
+            InboundConnectCmd::SetEqBand { band, db } => self.set_eq_band(band, db, cx),
+        }
+    }
+}
+
+fn build_control_state(model: &AppModel) -> ControlState {
+    let state = match model.playback_state {
+        PlaybackState::Playing => "playing",
+        PlaybackState::Paused => "paused",
+        PlaybackState::Stopped => "stopped",
+        PlaybackState::Loading => "loading",
+        PlaybackState::Errored => "error",
+    };
+    let repeat = match model.queue.repeat() {
+        RepeatMode::Off => "off",
+        RepeatMode::All => "all",
+        RepeatMode::One => "one",
+    };
+    ControlState {
+        state: state.to_string(),
+        track: model.queue.current().map(ControlTrack::from),
+        position_ms: model.position_ms as i64,
+        duration_ms: model.duration_ms as i64,
+        volume: f64::from(model.volume),
+        repeat: repeat.to_string(),
+        shuffle: model.queue.is_shuffled(),
+        format: model
+            .current_format
+            .as_ref()
+            .map(quality_badge_label)
+            .unwrap_or_default()
+            .to_string(),
+        queue: model
+            .queue
+            .ordered_tracks()
+            .into_iter()
+            .map(ControlTrack::from)
+            .collect(),
+        sleep_active: model.sleep_timer_label.is_some(),
+        sleep_end_of_track: model.sleep_timer_label.as_deref() == Some("End of track"),
+        sleep_remaining_ms: 0,
+    }
+}
+
+fn build_eq_state(cfg: &EqConfig) -> EqState {
+    EqState {
+        enabled: cfg.enabled,
+        mono: cfg.mono,
+        preamp_db: cfg.preamp_db,
+        gains_db: cfg.gains_db.to_vec(),
+        preset: cfg.preset.as_str().to_string(),
+        bands: EQ_FREQS.to_vec(),
+        presets: EqPreset::ALL_NAMES
+            .iter()
+            .map(|p| (*p).to_string())
+            .collect(),
+    }
+}
+
+fn playback_state_from_wire(s: &str) -> PlaybackState {
+    match s {
+        "playing" => PlaybackState::Playing,
+        "paused" => PlaybackState::Paused,
+        "loading" => PlaybackState::Loading,
+        "error" => PlaybackState::Errored,
+        _ => PlaybackState::Stopped,
+    }
+}
+
+fn repeat_mode_from_wire(s: &str) -> RepeatMode {
+    match s {
+        "all" => RepeatMode::All,
+        "one" => RepeatMode::One,
+        _ => RepeatMode::Off,
+    }
+}
+
+fn build_connect_commands(tx: mpsc::UnboundedSender<InboundConnectCmd>) -> ControlCommands {
+    let t1 = tx.clone();
+    let t2 = tx.clone();
+    let t3 = tx.clone();
+    let t4 = tx.clone();
+    let t5 = tx.clone();
+    let t6 = tx.clone();
+    let t7 = tx.clone();
+    let t8 = tx.clone();
+    let t9 = tx.clone();
+    let t10 = tx.clone();
+    let t11 = tx.clone();
+    let t12 = tx.clone();
+    let t13 = tx.clone();
+    let t14 = tx.clone();
+    let t15 = tx.clone();
+    let t16 = tx.clone();
+    let t17 = tx.clone();
+    let t18 = tx.clone();
+    let t19 = tx.clone();
+    let t20 = tx.clone();
+    let t21 = tx.clone();
+    let t22 = tx;
+    ControlCommands {
+        play_pause: Some(Arc::new(move || {
+            let _ = t1.send(InboundConnectCmd::PlayPause);
+        })),
+        next: Some(Arc::new(move || {
+            let _ = t2.send(InboundConnectCmd::Next);
+        })),
+        prev: Some(Arc::new(move || {
+            let _ = t3.send(InboundConnectCmd::Prev);
+        })),
+        stop: Some(Arc::new(move || {
+            let _ = t4.send(InboundConnectCmd::Stop);
+        })),
+        restart: Some(Arc::new(move || {
+            let _ = t5.send(InboundConnectCmd::Restart);
+        })),
+        cycle_repeat: Some(Arc::new(move || {
+            let _ = t6.send(InboundConnectCmd::CycleRepeat);
+        })),
+        set_repeat: Some(Arc::new(move |m| {
+            let _ = t7.send(InboundConnectCmd::SetRepeat(m.to_string()));
+        })),
+        toggle_shuffle: Some(Arc::new(move || {
+            let _ = t8.send(InboundConnectCmd::ToggleShuffle);
+        })),
+        set_shuffle: Some(Arc::new(move |on| {
+            let _ = t9.send(InboundConnectCmd::SetShuffle(on));
+        })),
+        seek: Some(Arc::new(move |ms| {
+            let _ = t10.send(InboundConnectCmd::Seek(ms));
+        })),
+        set_volume: Some(Arc::new(move |v| {
+            let _ = t11.send(InboundConnectCmd::SetVolume(v));
+        })),
+        play_track: Some(Arc::new(move |id| {
+            let _ = t12.send(InboundConnectCmd::PlayTrack(id.to_string()));
+        })),
+        play_playlist: Some(Arc::new(move |id| {
+            let _ = t13.send(InboundConnectCmd::PlayPlaylist(id.to_string()));
+        })),
+        play_album: Some(Arc::new(move |id| {
+            let _ = t14.send(InboundConnectCmd::PlayAlbum(id.to_string()));
+            Ok(())
+        })),
+        play_mix_track: Some(Arc::new(move |id| {
+            let _ = t15.send(InboundConnectCmd::PlayMixTrack(id.to_string()));
+            Ok(())
+        })),
+        play_mix_artist: Some(Arc::new(move |id| {
+            let _ = t16.send(InboundConnectCmd::PlayMixArtist(id.to_string()));
+            Ok(())
+        })),
+        queue_add: Some(Arc::new(move |id, next| {
+            let _ = t17.send(InboundConnectCmd::QueueAdd {
+                id: id.to_string(),
+                next,
+            });
+            Ok(())
+        })),
+        queue_jump: Some(Arc::new(move |idx| {
+            let _ = t18.send(InboundConnectCmd::QueueJump(idx));
+            Ok(())
+        })),
+        queue_remove: Some(Arc::new(move |idx| {
+            let _ = t19.send(InboundConnectCmd::QueueRemove(idx));
+            Ok(())
+        })),
+        queue_move: Some(Arc::new(move |from, to| {
+            let _ = t20.send(InboundConnectCmd::QueueMove { from, to });
+            Ok(())
+        })),
+        set_sleep_timer: Some(Arc::new(move |minutes, end_of_track| {
+            let _ = t21.send(InboundConnectCmd::SetSleep {
+                minutes,
+                end_of_track,
+            });
+        })),
+        cancel_sleep_timer: Some(Arc::new(move || {
+            let _ = t22.send(InboundConnectCmd::CancelSleep);
+        })),
+        ..Default::default()
+    }
+}
+
+fn build_connect_eq_bridge(
+    eq_snap: Arc<RwLock<EqState>>,
+    tx: mpsc::UnboundedSender<InboundConnectCmd>,
+) -> EqBridge {
+    let t1 = tx.clone();
+    let t2 = tx.clone();
+    let t3 = tx.clone();
+    let t4 = tx.clone();
+    let t5 = tx;
+    EqBridge {
+        state: Some(Arc::new(move || eq_snap.read().expect("eq snap").clone())),
+        set_enabled: Some(Arc::new(move |on| {
+            let _ = t1.send(InboundConnectCmd::SetEqEnabled(on));
+        })),
+        set_mono: Some(Arc::new(move |on| {
+            let _ = t2.send(InboundConnectCmd::SetEqMono(on));
+        })),
+        set_preamp: Some(Arc::new(move |db| {
+            let _ = t3.send(InboundConnectCmd::SetEqPreamp(db));
+        })),
+        set_preset: Some(Arc::new(move |name| {
+            let _ = t4.send(InboundConnectCmd::SetEqPreset(name.to_string()));
+            Ok(())
+        })),
+        set_band: Some(Arc::new(move |band, db| {
+            let _ = t5.send(InboundConnectCmd::SetEqBand { band, db });
+            Ok(())
+        })),
     }
 }
 

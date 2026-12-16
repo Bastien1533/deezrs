@@ -3,10 +3,9 @@ resolver = "2"
 members = [
     "crates/deezer-core",
     "crates/deezer-audio",
+    "crates/deezer-connect",
     "crates/deezer-ui",
     "crates/desktop-app",
-    # Subsequent milestones will add:
-    # "crates/deezer-connect",
     # Future: "crates/mobile-app"
 ]
 

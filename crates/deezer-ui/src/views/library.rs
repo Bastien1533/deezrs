@@ -6,12 +6,13 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use deezer_core::models::{Album, ArtistInfo, Playlist};
+use deezer_core::models::{Album, ArtistInfo, Playlist, upgrade_artwork_url};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, Styled, div, px, uniform_list,
 };
 
+use crate::artwork::select_cover_tier;
 use crate::layout::Breakpoint;
 use crate::state::AppStore;
 use crate::theme::ThemeTokens;
@@ -151,12 +152,24 @@ pub fn render_playlists_grid(
         let row_count = visible.len().div_ceil(cols);
         let grid_theme = *theme;
         let grid_store = store.clone();
+        let lookahead_pls = Arc::clone(&visible);
 
         root = root.child(
             uniform_list(
                 "lib-playlists-grid",
                 row_count,
                 cx.processor(move |_view, range: Range<usize>, _window, cx| {
+                    let la_start = range.end.saturating_mul(cols);
+                    let la_end = ((range.end + 2).min(row_count)).saturating_mul(cols);
+                    if la_start < lookahead_pls.len() {
+                        let s = grid_store.read(cx);
+                        let tier = select_cover_tier(176.0, s.model.scale_factor);
+                        let urls: Vec<String> = lookahead_pls[la_start..la_end.min(lookahead_pls.len())]
+                            .iter()
+                            .map(|pl| upgrade_artwork_url(&pl.artwork_url, tier))
+                            .collect();
+                        s.artwork.prefetch(urls, s.client.as_ref(), &s.tokio);
+                    }
                     let mut rows = Vec::with_capacity(range.len());
                     for row_idx in range {
                         let start = row_idx * cols;
@@ -252,12 +265,24 @@ pub fn render_albums_grid(
         let row_count = albums.len().div_ceil(cols);
         let grid_theme = *theme;
         let grid_store = store.clone();
+        let lookahead_albs = Arc::clone(&albums);
 
         root = root.child(
             uniform_list(
                 "lib-albums-grid",
                 row_count,
                 cx.processor(move |_view, range: Range<usize>, _window, cx| {
+                    let la_start = range.end.saturating_mul(cols);
+                    let la_end = ((range.end + 2).min(row_count)).saturating_mul(cols);
+                    if la_start < lookahead_albs.len() {
+                        let s = grid_store.read(cx);
+                        let tier = select_cover_tier(176.0, s.model.scale_factor);
+                        let urls: Vec<String> = lookahead_albs[la_start..la_end.min(lookahead_albs.len())]
+                            .iter()
+                            .map(|a| upgrade_artwork_url(&a.artwork_url, tier))
+                            .collect();
+                        s.artwork.prefetch(urls, s.client.as_ref(), &s.tokio);
+                    }
                     let mut rows = Vec::with_capacity(range.len());
                     for row_idx in range {
                         let start = row_idx * cols;
@@ -347,12 +372,24 @@ pub fn render_artists_grid(
         let row_count = artists.len().div_ceil(cols);
         let grid_theme = *theme;
         let grid_store = store.clone();
+        let lookahead_arts = Arc::clone(&artists);
 
         root = root.child(
             uniform_list(
                 "lib-artists-grid",
                 row_count,
                 cx.processor(move |_view, range: Range<usize>, _window, cx| {
+                    let la_start = range.end.saturating_mul(cols);
+                    let la_end = ((range.end + 2).min(row_count)).saturating_mul(cols);
+                    if la_start < lookahead_arts.len() {
+                        let s = grid_store.read(cx);
+                        let tier = select_cover_tier(148.0, s.model.scale_factor);
+                        let urls: Vec<String> = lookahead_arts[la_start..la_end.min(lookahead_arts.len())]
+                            .iter()
+                            .map(|a| upgrade_artwork_url(&a.artwork_url, tier))
+                            .collect();
+                        s.artwork.prefetch(urls, s.client.as_ref(), &s.tokio);
+                    }
                     let mut rows = Vec::with_capacity(range.len());
                     for row_idx in range {
                         let start = row_idx * cols;

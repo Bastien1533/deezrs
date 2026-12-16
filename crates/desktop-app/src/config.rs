@@ -37,7 +37,12 @@ pub struct DesktopConfig {
     pub repeat_mode: RepeatMode,
     pub shuffle: bool,
     pub dark_mode: bool,
+    pub reduced_motion: bool,
     pub output_device: Option<String>,
+    pub connect_host_enabled: bool,
+    pub connect_auth_mode: String,
+    pub connect_port: u16,
+    pub connect_token: String,
     pub window_width: f32,
     pub window_height: f32,
 }
@@ -69,7 +74,12 @@ impl Default for DesktopConfig {
             repeat_mode: ui.repeat_mode,
             shuffle: ui.shuffle,
             dark_mode: ui.dark_mode,
+            reduced_motion: ui.reduced_motion,
             output_device: ui.output_device,
+            connect_host_enabled: ui.connect_host_enabled,
+            connect_auth_mode: ui.connect_auth_mode,
+            connect_port: ui.connect_port,
+            connect_token: ui.connect_token,
             window_width: 1280.0,
             window_height: 820.0,
         }
@@ -112,7 +122,12 @@ impl DesktopConfig {
             repeat_mode: self.repeat_mode,
             shuffle: self.shuffle,
             dark_mode: self.dark_mode,
+            reduced_motion: self.reduced_motion,
             output_device: self.output_device.clone(),
+            connect_host_enabled: self.connect_host_enabled,
+            connect_auth_mode: self.connect_auth_mode.clone(),
+            connect_port: self.connect_port,
+            connect_token: self.connect_token.clone(),
         }
     }
 
@@ -140,7 +155,12 @@ impl DesktopConfig {
         self.repeat_mode = ui.repeat_mode;
         self.shuffle = ui.shuffle;
         self.dark_mode = ui.dark_mode;
+        self.reduced_motion = ui.reduced_motion;
         self.output_device = ui.output_device.clone();
+        self.connect_host_enabled = ui.connect_host_enabled;
+        self.connect_auth_mode = ui.connect_auth_mode.clone();
+        self.connect_port = ui.connect_port;
+        self.connect_token = ui.connect_token.clone();
     }
 }
 
@@ -327,6 +347,10 @@ mod tests {
         settings.arl = Some("secret_arl_token".to_string());
         settings.stream_quality = AudioQuality::Flac;
         settings.volume = 0.42;
+        settings.reduced_motion = true;
+        settings.connect_host_enabled = true;
+        settings.connect_auth_mode = "session".to_string();
+        settings.connect_port = 7699;
         plat.save_settings(&settings).expect("save settings");
 
         let reloaded = plat.load_settings();
@@ -334,6 +358,10 @@ mod tests {
         assert_eq!(reloaded.stream_quality, AudioQuality::Flac);
         assert_eq!(reloaded.download_quality, DownloadQuality::Mp3_320);
         assert!((reloaded.volume - 0.42).abs() < 1e-5);
+        assert!(reloaded.reduced_motion);
+        assert!(reloaded.connect_host_enabled);
+        assert_eq!(reloaded.connect_auth_mode, "session");
+        assert_eq!(reloaded.connect_port, 7699);
 
         #[cfg(unix)]
         {

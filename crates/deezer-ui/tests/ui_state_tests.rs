@@ -432,3 +432,108 @@ fn player_bar_layout_fits_across_medium_and_expanded_widths() {
     assert!(w1080.show_source_badge);
     assert!(w1080.right_col_w.is_some());
 }
+
+#[test]
+fn select_cover_tier_respects_hidpi_scale_factor() {
+    use deezer_ui::select_cover_tier;
+
+    assert_eq!(select_cover_tier(38.0, 1.0), 120);
+    assert_eq!(select_cover_tier(38.0, 2.0), 120);
+    assert_eq!(select_cover_tier(176.0, 1.0), 250);
+    assert_eq!(select_cover_tier(176.0, 2.0), 250);
+    assert_eq!(select_cover_tier(210.0, 2.0), 500);
+    assert_eq!(select_cover_tier(260.0, 1.0), 250);
+    assert_eq!(select_cover_tier(400.0, 1.0), 500);
+    assert_eq!(select_cover_tier(f32::NAN, f32::NAN), 120);
+}
+
+#[test]
+fn lru_first_decode_fade_window_avoids_scroll_flicker() {
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    let mut lru: deezer_ui::LruBudget<&'static str> = deezer_ui::LruBudget::new(8, 1024);
+    lru.insert_at("https://cdn/1.jpg".into(), "img1", 100, t0);
+
+    // Immediately after decode (< 240 ms) -> fades in smoothly.
+    let (val, should_fade_fresh) = lru
+        .get_with_fade("https://cdn/1.jpg", t0 + Duration::from_millis(50))
+        .expect("fresh hit");
+    assert_eq!(val, "img1");
+    assert!(should_fade_fresh);
+
+    // Later cache hits (scrolling back) -> paints immediately without flicker.
+    let (_, should_fade_settled) = lru
+        .get_with_fade("https://cdn/1.jpg", t0 + Duration::from_millis(300))
+        .expect("settled hit");
+    assert!(!should_fade_settled);
+}
+
+#[test]
+fn disk_thumb_cache_persists_and_evicts_lru_within_budget() {
+    use std::fs;
+    use deezer_ui::DiskThumbCache;
+
+    let dir = std::env::temp_dir().join(format!(
+        "deezrs_thumb_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+
+    let cache = DiskThumbCache::open(&dir, 1024).expect("open thumb cache");
+    let p1 = vec![1u8; 500];
+    let p2 = vec![2u8; 500];
+    let p3 = vec![3u8; 500];
+
+    cache.put("https://cdn/a.jpg", &p1);
+    cache.put("https://cdn/b.jpg", &p2);
+    assert_eq!(cache.total_bytes(), 1000);
+
+    // Touch a.jpg so b.jpg becomes least recently used.
+    assert_eq!(cache.get("https://cdn/a.jpg").as_deref(), Some(p1.as_slice()));
+
+    // Inserting c.jpg exceeds 1024 B -> evicts b.jpg while keeping a.jpg and c.jpg.
+    cache.put("https://cdn/c.jpg", &p3);
+    assert!(cache.total_bytes() <= 1024);
+    assert!(cache.get("https://cdn/a.jpg").is_some());
+    assert!(cache.get("https://cdn/b.jpg").is_none());
+    assert!(cache.get("https://cdn/c.jpg").is_some());
+    drop(cache);
+
+    // Reopen from disk recovers retained entries cleanly.
+    let reopened = DiskThumbCache::open(&dir, 1024).expect("reopen");
+    assert_eq!(reopened.len(), 2);
+    assert!(reopened.get("https://cdn/c.jpg").is_some());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reduced_motion_and_connect_settings_persist_via_platform() {
+    use deezer_ui::{MemoryPlatform, PlatformCapabilities};
+
+    let plat = MemoryPlatform::default();
+    let mut s = plat.load_settings();
+    assert!(!s.reduced_motion);
+    assert!(!s.connect_host_enabled);
+    assert_eq!(s.connect_auth_mode, "account");
+    assert_eq!(s.connect_port, 7654);
+
+    s.reduced_motion = true;
+    s.connect_host_enabled = true;
+    s.connect_auth_mode = "token".to_string();
+    s.connect_port = 7777;
+    s.connect_token = "abc-tok".to_string();
+    plat.save_settings(&s).expect("save");
+
+    let reloaded = plat.load_settings();
+    assert!(reloaded.reduced_motion);
+    assert!(reloaded.connect_host_enabled);
+    assert_eq!(reloaded.connect_auth_mode, "token");
+    assert_eq!(reloaded.connect_port, 7777);
+    assert_eq!(reloaded.connect_token, "abc-tok");
+}

@@ -8,12 +8,13 @@
 
 use std::sync::Arc;
 
-use deezer_core::models::Track;
+use deezer_core::models::{Track, upgrade_artwork_url};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, Styled, div, px, rgb, uniform_list,
 };
 
+use crate::artwork::select_cover_tier;
 use crate::state::AppStore;
 use crate::theme::{ThemeTokens, format_duration_ms};
 use crate::views::RootView;
@@ -607,6 +608,16 @@ fn render_track_table(
                 SharedString::from(format!("tracks-{list_key}")),
                 count,
                 cx.processor(move |_view, range: std::ops::Range<usize>, _window, cx| {
+                    if range.end < filtered.len() {
+                        let s = list_store.read(cx);
+                        let tier = select_cover_tier(38.0, s.model.scale_factor);
+                        let la_end = (range.end + 6).min(filtered.len());
+                        let urls: Vec<String> = filtered[range.end..la_end]
+                            .iter()
+                            .map(|t| upgrade_artwork_url(&t.artwork_url, tier))
+                            .collect();
+                        s.artwork.prefetch(urls, s.client.as_ref(), &s.tokio);
+                    }
                     let mut items = Vec::with_capacity(range.len());
                     for i in range {
                         if let Some(t) = filtered.get(i) {

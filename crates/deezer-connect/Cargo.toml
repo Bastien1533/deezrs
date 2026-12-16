@@ -1,0 +1,28 @@
+[package]
+name = "deezer-connect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Wire-compatible OpenDeezer Connect LAN discovery, HTTP/JSON control API, and SSE event stream"
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+deezer-core = { path = "../deezer-core" }
+futures-util.workspace = true
+hex.workspace = true
+if-addrs.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]

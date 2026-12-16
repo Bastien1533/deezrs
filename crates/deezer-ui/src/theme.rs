@@ -62,8 +62,8 @@ impl ThemeTokens {
             bg_surface: rgb(0x1B1B20),
             bg_hover: rgb(0x25252C),
             bg_active: rgb(0x23232C),
-            border_subtle: rgb(0x23232A),
-            border_strong: rgb(0x2F2F3A),
+            border_subtle: rgb(0x16161C),
+            border_strong: rgb(0x262630),
             accent: rgb(0x9BA8FF),
             accent_violet: rgb(0xA238FF),
             accent_soft: rgb(0x22243A),
@@ -176,8 +176,6 @@ pub fn explicit_badge(theme: &ThemeTokens, full_word: bool) -> AnyElement {
         .py(px(1.0))
         .rounded(px(3.0))
         .bg(theme.bg_active)
-        .border_1()
-        .border_color(theme.border_strong)
         .text_size(px(10.0))
         .text_color(theme.text_secondary)
         .child(label)
@@ -195,12 +193,10 @@ pub fn quality_badge(theme: &ThemeTokens, label: impl Into<String>, hi_res: bool
         .px(px(7.0))
         .py(px(2.0))
         .rounded(px(4.0))
-        .bg(theme.bg_surface)
-        .border_1()
-        .border_color(if hi_res {
-            theme.accent
+        .bg(if hi_res {
+            theme.accent_soft
         } else {
-            theme.border_strong
+            theme.bg_surface
         })
         .text_size(px(10.0))
         .text_color(text_col)

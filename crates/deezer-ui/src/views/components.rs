@@ -47,7 +47,6 @@ pub fn cover_box<V: 'static>(
     let (upgraded_url, lookup) = lookup;
     let url_hash = fnv1a_64(&upgraded_url);
 
-    let inner_radius = (radius_px - 1.0).max(0.0);
     let frame = div()
         .w(px(size_px))
         .h(px(size_px))
@@ -55,8 +54,6 @@ pub fn cover_box<V: 'static>(
         .rounded(px(radius_px))
         .overflow_hidden()
         .bg(theme.bg_surface)
-        .border_1()
-        .border_color(theme.border_subtle)
         .flex()
         .items_center()
         .justify_center();
@@ -65,7 +62,7 @@ pub fn cover_box<V: 'static>(
         ArtworkLookup::Ready { image, should_fade } => {
             let img_el = img(image)
                 .size_full()
-                .rounded(px(inner_radius))
+                .rounded(px(radius_px))
                 .object_fit(ObjectFit::Cover);
             let filled = frame.child(img_el);
             if should_fade && !reduced_motion {
@@ -83,7 +80,7 @@ pub fn cover_box<V: 'static>(
         ArtworkLookup::Loading if !reduced_motion => {
             let shimmer = div()
                 .size_full()
-                .rounded(px(inner_radius))
+                .rounded(px(radius_px))
                 .bg(theme.bg_hover)
                 .with_animation(
                     SharedString::from(format!("cov-shim-{url_hash:x}-{}", size_px as u32)),
@@ -242,9 +239,6 @@ pub fn playlist_card(
             div()
                 .relative()
                 .rounded(px(8.0))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .group_hover(grp.clone(), |s| s.border_color(theme.accent))
                 .child(cover_box(
                     &pl.artwork_url,
                     176.0,
@@ -294,8 +288,6 @@ pub fn playlist_card(
                         .h(px(30.0))
                         .rounded(px(15.0))
                         .bg(theme.bg_chrome)
-                        .border_1()
-                        .border_color(theme.border_strong)
                         .opacity(0.85)
                         .group_hover(grp, |s| s.opacity(1.0))
                         .hover(|s| s.bg(theme.bg_hover))
@@ -381,9 +373,6 @@ pub fn album_card(
             div()
                 .relative()
                 .rounded(px(8.0))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .group_hover(grp.clone(), |s| s.border_color(theme.accent))
                 .child(cover_box(
                     &album.artwork_url,
                     176.0,
@@ -433,8 +422,6 @@ pub fn album_card(
                         .h(px(30.0))
                         .rounded(px(15.0))
                         .bg(theme.bg_chrome)
-                        .border_1()
-                        .border_color(theme.border_strong)
                         .opacity(0.85)
                         .group_hover(grp, |s| s.opacity(1.0))
                         .hover(|s| s.bg(theme.bg_hover))
@@ -505,10 +492,7 @@ pub fn artist_circle_card(
         .child(
             div()
                 .relative()
-                .rounded(px(75.0))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .group_hover(grp.clone(), |s| s.border_color(theme.accent))
+                .rounded(px(74.0))
                 .child(cover_box(
                     &artist.artwork_url,
                     148.0,
@@ -675,12 +659,6 @@ pub fn track_sort_bar(
                 } else {
                     theme.bg_surface
                 })
-                .border_1()
-                .border_color(if active {
-                    theme.accent
-                } else {
-                    theme.border_subtle
-                })
                 .hover(|s| {
                     if active {
                         s.opacity(0.92)
@@ -757,8 +735,6 @@ pub fn track_table_header(
         .flex_none()
         .px(px(12.0))
         .py(px(6.0))
-        .border_b_1()
-        .border_color(theme.border_subtle)
         .flex()
         .items_center()
         .gap(px(12.0))
@@ -1179,12 +1155,6 @@ pub fn pill_button(
         } else {
             theme.bg_surface
         })
-        .border_1()
-        .border_color(if filled_accent {
-            theme.accent
-        } else {
-            theme.border_strong
-        })
         .hover(|s| {
             if filled_accent {
                 s.opacity(0.9)
@@ -1231,12 +1201,6 @@ pub fn pill_button_icon(
             theme.accent
         } else {
             theme.bg_surface
-        })
-        .border_1()
-        .border_color(if filled_accent {
-            theme.accent
-        } else {
-            theme.border_strong
         })
         .hover(|s| {
             if filled_accent {

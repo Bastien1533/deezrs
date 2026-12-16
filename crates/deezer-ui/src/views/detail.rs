@@ -528,8 +528,6 @@ fn inline_filter_box(
         .px(px(12.0))
         .rounded(px(8.0))
         .bg(theme.bg_surface)
-        .border_1()
-        .border_color(theme.border_subtle)
         .cursor_text()
         .flex()
         .items_center()

@@ -47,8 +47,6 @@ pub fn render_search(
         .child(
             div()
                 .w_full()
-                .border_b_1()
-                .border_color(theme.border_subtle)
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -121,8 +119,6 @@ pub fn render_search(
                         .p(px(20.0))
                         .rounded(px(12.0))
                         .bg(theme.bg_chrome)
-                        .border_1()
-                        .border_color(theme.border_subtle)
                         .flex()
                         .flex_col()
                         .items_center()

@@ -157,8 +157,6 @@ pub fn render_downloads(
 
     let tabs_bar = div()
         .flex_none()
-        .border_b_1()
-        .border_color(theme.border_subtle)
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -333,12 +331,6 @@ fn render_download_row(
                 .py(px(10.0))
                 .rounded(px(10.0))
                 .bg(theme.bg_surface)
-                .border_1()
-                .border_color(if row.error.is_some() {
-                    theme.danger
-                } else {
-                    theme.border_subtle
-                })
                 .flex()
                 .flex_col()
                 .justify_between()
@@ -563,8 +555,6 @@ fn render_settings_tab(
                 .p(px(18.0))
                 .rounded(px(12.0))
                 .bg(theme.bg_surface)
-                .border_1()
-                .border_color(theme.border_subtle)
                 .flex()
                 .flex_col()
                 .gap(px(14.0))
@@ -693,9 +683,9 @@ fn render_settings_tab(
                                         .border_1()
                                         .border_color(
                                             if active_input == ActiveInput::FolderTemplate {
-                                                theme.accent
+                                                theme.accent.into()
                                             } else {
-                                                theme.border_subtle
+                                                gpui::transparent_black()
                                             },
                                         )
                                         .cursor_pointer()
@@ -740,9 +730,9 @@ fn render_settings_tab(
                                         .border_1()
                                         .border_color(
                                             if active_input == ActiveInput::TrackTemplate {
-                                                theme.accent
+                                                theme.accent.into()
                                             } else {
-                                                theme.border_subtle
+                                                gpui::transparent_black()
                                             },
                                         )
                                         .cursor_pointer()

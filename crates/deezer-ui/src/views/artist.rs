@@ -152,8 +152,6 @@ pub fn render_artist_page(
         .child(
             div()
                 .w_full()
-                .border_b_1()
-                .border_color(theme.border_subtle)
                 .flex()
                 .items_center()
                 .gap(px(8.0))

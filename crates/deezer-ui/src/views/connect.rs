@@ -57,8 +57,6 @@ pub fn render_connect_picker(
                 .p(px(20.0))
                 .rounded(px(14.0))
                 .bg(theme.bg_chrome)
-                .border_1()
-                .border_color(theme.border_strong)
                 .shadow_lg()
                 .flex()
                 .flex_col()
@@ -108,12 +106,10 @@ pub fn render_connect_picker(
                     div()
                         .p(px(12.0))
                         .rounded(px(10.0))
-                        .bg(theme.bg_surface)
-                        .border_1()
-                        .border_color(if active_dev.is_none() {
-                            theme.accent
+                        .bg(if active_dev.is_none() {
+                            theme.accent_soft
                         } else {
-                            theme.border_subtle
+                            theme.bg_surface
                         })
                         .flex()
                         .items_center()
@@ -188,12 +184,10 @@ pub fn render_connect_picker(
                                         .id(SharedString::from(format!("cp-dev-{i}")))
                                         .p(px(12.0))
                                         .rounded(px(10.0))
-                                        .bg(theme.bg_surface)
-                                        .border_1()
-                                        .border_color(if is_active {
-                                            theme.accent
+                                        .bg(if is_active {
+                                            theme.accent_soft
                                         } else {
-                                            theme.border_subtle
+                                            theme.bg_surface
                                         })
                                         .flex()
                                         .items_center()

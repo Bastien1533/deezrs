@@ -78,8 +78,6 @@ pub fn render_login(
                 .p(px(28.0))
                 .rounded(px(16.0))
                 .bg(theme.bg_surface)
-                .border_1()
-                .border_color(theme.border_subtle)
                 .flex()
                 .flex_col()
                 .gap(px(18.0))
@@ -138,9 +136,9 @@ pub fn render_login(
                         .bg(theme.bg_surface)
                         .border_1()
                         .border_color(if active_input == ActiveInput::Arl {
-                            theme.accent
+                            theme.accent.into()
                         } else {
-                            theme.border_subtle
+                            gpui::transparent_black()
                         })
                         .cursor_pointer()
                         .text_size(px(13.0))

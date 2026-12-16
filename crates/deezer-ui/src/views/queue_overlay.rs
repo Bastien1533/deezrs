@@ -9,8 +9,8 @@
 
 use deezer_audio::dsp::{EQ_FREQS, EqPreset};
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 
 use crate::icons::{FilledIcon, Icon, IconName};
@@ -130,6 +130,7 @@ pub fn render_queue_overlay(
                 .child(
                     div()
                         .text_size(px(17.0))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
                         .truncate()
                         .child(
@@ -216,6 +217,7 @@ pub fn render_queue_overlay(
                     div()
                         .flex_none()
                         .text_size(px(14.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_secondary)
                         .child(format!("Playing next ({queue_len} tracks)")),
                 )
@@ -279,6 +281,11 @@ pub fn render_queue_overlay(
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_size(px(13.0))
+                                                .font_weight(if is_cur {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
                                                 .text_color(if is_cur {
                                                     list_theme.accent
                                                 } else {
@@ -372,6 +379,11 @@ pub fn render_queue_overlay(
                             .id(SharedString::from(format!("qo-lyr-{i}")))
                             .cursor_pointer()
                             .text_size(px(if is_active { 22.0 } else { 17.0 }))
+                            .font_weight(if is_active {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .text_color(if is_active {
                                 theme.accent
                             } else {
@@ -423,6 +435,7 @@ pub fn render_queue_overlay(
                         .child(
                             div()
                                 .text_size(px(18.0))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text_primary)
                                 .child("10-Band Equalizer"),
                         )

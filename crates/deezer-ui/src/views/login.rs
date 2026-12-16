@@ -103,7 +103,8 @@ pub fn render_login(
                         )
                         .child(
                             div()
-                                .text_size(px(24.0))
+                                .font_family(theme.font_display)
+                                .text_size(px(26.0))
                                 .text_color(theme.text_primary)
                                 .child("Sign in to Deezer"),
                         ),

@@ -115,7 +115,8 @@ pub fn render_album_detail(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(32.0))
+                                .font_family(theme.font_display)
+                                .text_size(px(34.0))
                                 .text_color(theme.text_primary)
                                 .truncate()
                                 .child(album.name.clone()),
@@ -296,7 +297,8 @@ pub fn render_playlist_detail(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(32.0))
+                                .font_family(theme.font_display)
+                                .text_size(px(34.0))
                                 .text_color(theme.text_primary)
                                 .truncate()
                                 .child(pl.name.clone()),
@@ -434,7 +436,8 @@ pub fn render_favorites_detail(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(34.0))
+                                .font_family(theme.font_display)
+                                .text_size(px(36.0))
                                 .text_color(theme.text_primary)
                                 .child("Favourite tracks"),
                         )

@@ -72,7 +72,8 @@ pub fn render_playlists_grid(
                         .gap(px(10.0))
                         .child(
                             div()
-                                .text_size(px(24.0))
+                                .font_family(theme.font_display)
+                                .text_size(px(26.0))
                                 .text_color(theme.text_primary)
                                 .child("Playlists"),
                         )
@@ -237,7 +238,8 @@ pub fn render_albums_grid(
                 .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(px(24.0))
+                        .font_family(theme.font_display)
+                        .text_size(px(26.0))
                         .text_color(theme.text_primary)
                         .child("Albums"),
                 )
@@ -340,7 +342,8 @@ pub fn render_artists_grid(
                 .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(px(24.0))
+                        .font_family(theme.font_display)
+                        .text_size(px(26.0))
                         .text_color(theme.text_primary)
                         .child("Artists"),
                 )
@@ -434,7 +437,8 @@ pub fn render_podcasts_view(
         .gap(px(18.0))
         .child(
             div()
-                .text_size(px(24.0))
+                .font_family(theme.font_display)
+                .text_size(px(26.0))
                 .text_color(theme.text_primary)
                 .child("Podcasts"),
         )

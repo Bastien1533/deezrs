@@ -7,8 +7,8 @@ use std::time::Duration;
 use deezer_audio::player::PlaybackState;
 use deezer_core::models::{Album, ArtistInfo, Playlist, Track, upgrade_artwork_url};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, Entity, InteractiveElement, IntoElement,
-    MouseButton, ObjectFit, ParentElement, SharedString, Styled, StyledImage, div,
+    Animation, AnimationExt as _, AnyElement, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Styled, StyledImage, div,
     ease_in_out, ease_out_quint, img, pulsating_between, px, relative,
 };
 
@@ -197,6 +197,11 @@ pub fn underline_tab(
             gpui::transparent_black().into()
         })
         .text_size(px(13.0))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
         .text_color(if active {
             theme.text_primary
         } else {
@@ -309,6 +314,7 @@ pub fn playlist_card(
         .child(
             div()
                 .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .truncate()
                 .child(pl.name.clone()),
@@ -443,6 +449,7 @@ pub fn album_card(
         .child(
             div()
                 .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .truncate()
                 .child(album.name.clone()),
@@ -536,6 +543,7 @@ pub fn artist_circle_card(
         .child(
             div()
                 .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
                 .truncate()
                 .child(artist.name.clone()),
@@ -670,6 +678,11 @@ pub fn track_sort_bar(
                 .items_center()
                 .gap(px(4.0))
                 .text_size(px(11.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .text_color(fg_color)
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     store_click.update(cx, |s, cx| s.toggle_track_sort(scope, key, cx));
@@ -739,6 +752,7 @@ pub fn track_table_header(
         .items_center()
         .gap(px(12.0))
         .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .child(
             col_label("track", "TRACK", TrackSortKey::Title, false)
                 .flex_1()
@@ -860,6 +874,11 @@ pub fn track_row(
                         .child(
                             div()
                                 .text_size(px(13.0))
+                                .font_weight(if is_current {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
                                 .text_color(if is_current {
                                     theme.accent
                                 } else {
@@ -1166,6 +1185,7 @@ pub fn pill_button(
         .items_center()
         .gap(px(6.0))
         .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(if filled_accent {
             theme.text_on_accent
         } else {
@@ -1213,6 +1233,7 @@ pub fn pill_button_icon(
         .items_center()
         .gap(px(6.0))
         .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
         .child(icon.color(fg))
         .child(label.into())

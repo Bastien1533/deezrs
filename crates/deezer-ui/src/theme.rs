@@ -6,7 +6,9 @@
 //! active accents). Includes Light mode tokens as well.
 
 use deezer_core::models::MediaFormat;
-use gpui::{AnyElement, IntoElement, ParentElement, Rgba, Styled, div, px, rgb};
+use gpui::{AnyElement, FontWeight, IntoElement, ParentElement, Rgba, Styled, div, px, rgb};
+
+use crate::fonts::{FONT_BODY, FONT_DISPLAY};
 
 /// User-selectable UI theme mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -51,6 +53,10 @@ pub struct ThemeTokens {
     pub danger: Rgba,
     pub success: Rgba,
     pub warning: Rgba,
+    /// Normal UI font family (`Noto Sans`).
+    pub font_body: &'static str,
+    /// Playful display font family (`Carter One`).
+    pub font_display: &'static str,
 }
 
 impl ThemeTokens {
@@ -74,6 +80,8 @@ impl ThemeTokens {
             danger: rgb(0xEF4444),
             success: rgb(0x22C55E),
             warning: rgb(0xF59E0B),
+            font_body: FONT_BODY,
+            font_display: FONT_DISPLAY,
         }
     }
 
@@ -97,6 +105,8 @@ impl ThemeTokens {
             danger: rgb(0xDC2626),
             success: rgb(0x16A34A),
             warning: rgb(0xD97706),
+            font_body: FONT_BODY,
+            font_display: FONT_DISPLAY,
         }
     }
 
@@ -177,6 +187,7 @@ pub fn explicit_badge(theme: &ThemeTokens, full_word: bool) -> AnyElement {
         .rounded(px(3.0))
         .bg(theme.bg_active)
         .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text_secondary)
         .child(label)
         .into_any_element()
@@ -199,6 +210,7 @@ pub fn quality_badge(theme: &ThemeTokens, label: impl Into<String>, hi_res: bool
             theme.bg_surface
         })
         .text_size(px(10.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(text_col)
         .child(label.into())
         .into_any_element()

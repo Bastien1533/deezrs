@@ -7,8 +7,8 @@
 //! 4. "Charts" — horizontal square-cover carousel with "View all" pill and `<` `>` arrows.
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px, rgb,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, Styled, div, px, rgb,
 };
 
 use crate::icons::IconName;
@@ -112,7 +112,8 @@ pub fn render_home(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(26.0))
+                        .font_family(theme.font_display)
+                        .text_size(px(28.0))
                         .text_color(theme.text_primary)
                         .child("Explore"),
                 )
@@ -180,6 +181,7 @@ pub fn render_home(
                                 .child(
                                     div()
                                         .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text_primary)
                                         .truncate()
                                         .child(tr.name.clone()),
@@ -205,6 +207,7 @@ pub fn render_home(
                 .child(
                     div()
                         .text_size(px(18.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
                         .child("Mixes inspired by..."),
                 )
@@ -236,6 +239,7 @@ pub fn render_home(
                         .child(
                             div()
                                 .text_size(px(18.0))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text_primary)
                                 .child("Recently played"),
                         )
@@ -337,6 +341,7 @@ pub fn render_home(
                         .child(
                             div()
                                 .text_size(px(18.0))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text_primary)
                                 .child("Flow"),
                         )
@@ -379,7 +384,8 @@ pub fn render_home(
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_size(px(22.0))
+                                        .font_family(theme.font_display)
+                                        .text_size(px(24.0))
                                         .text_color(rgb(0xFFFFFF))
                                         .child("Flow"),
                                 )
@@ -465,6 +471,7 @@ pub fn render_home(
                                     .child(
                                         div()
                                             .text_size(px(18.0))
+                                            .font_weight(FontWeight::BOLD)
                                             .text_color(theme.text_primary)
                                             .child("Top Charts · Albums"),
                                     )
@@ -527,6 +534,7 @@ pub fn render_home(
                     .child(
                         div()
                             .text_size(px(18.0))
+                            .font_weight(FontWeight::BOLD)
                             .text_color(theme.text_primary)
                             .child("Popular Artists"),
                     )

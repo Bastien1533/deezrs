@@ -742,3 +742,33 @@ fn app_assets_resolves_every_registered_icon_svg() {
     assert_eq!(listed, expected);
     assert_eq!(listed.len(), registered.len());
 }
+
+#[test]
+fn bundled_fonts_have_valid_sfnt_headers_and_tokens() {
+    use deezer_ui::{BUNDLED_FONTS, FONT_BODY, FONT_DISPLAY, ThemeTokens};
+
+    assert_eq!(BUNDLED_FONTS.len(), 5);
+    assert_eq!(FONT_BODY, "Noto Sans");
+    assert_eq!(FONT_DISPLAY, "Carter One");
+
+    for (name, bytes) in BUNDLED_FONTS {
+        assert!(
+            bytes.len() > 32 * 1024,
+            "bundled font {name} unexpectedly small: {} bytes",
+            bytes.len()
+        );
+        let magic = &bytes[..4];
+        assert!(
+            magic == [0x00, 0x01, 0x00, 0x00] || magic == b"OTTO",
+            "bundled font {name} has invalid SFNT header: {magic:?}"
+        );
+    }
+
+    let dark = ThemeTokens::dark();
+    assert_eq!(dark.font_body, FONT_BODY);
+    assert_eq!(dark.font_display, FONT_DISPLAY);
+
+    let light = ThemeTokens::light();
+    assert_eq!(light.font_body, FONT_BODY);
+    assert_eq!(light.font_display, FONT_DISPLAY);
+}

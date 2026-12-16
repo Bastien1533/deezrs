@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, Styled, div, px,
 };
 
 use crate::icons::{FilledIcon, Icon, IconName};
@@ -95,7 +95,8 @@ pub fn render_artist_page(
                         .gap(px(10.0))
                         .child(
                             div()
-                                .text_size(px(36.0))
+                                .font_family(theme.font_display)
+                                .text_size(px(38.0))
                                 .text_color(theme.text_primary)
                                 .child(artist.name.clone()),
                         )
@@ -303,6 +304,7 @@ pub fn render_artist_page(
                                 .child(
                                     div()
                                         .text_size(px(18.0))
+                                        .font_weight(FontWeight::BOLD)
                                         .text_color(theme.text_primary)
                                         .child("Top tracks"),
                                 )
@@ -353,6 +355,7 @@ pub fn render_artist_page(
                         .child(
                             div()
                                 .text_size(px(18.0))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text_primary)
                                 .child("Albums & Releases"),
                         )
@@ -377,6 +380,7 @@ pub fn render_artist_page(
                 .child(
                     div()
                         .text_size(px(16.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
                         .child("Similar artists"),
                 )

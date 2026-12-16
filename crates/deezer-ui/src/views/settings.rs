@@ -2,8 +2,8 @@
 
 use deezer_core::models::{AudioQuality, DownloadQuality};
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, Styled, div, px,
 };
 
 use crate::state::{AppStore, NowPlayingTab, Route};
@@ -592,7 +592,8 @@ pub fn render_settings(
         .gap(px(20.0))
         .child(
             div()
-                .text_size(px(24.0))
+                .font_family(theme.font_display)
+                .text_size(px(26.0))
                 .text_color(theme.text_primary)
                 .child("Settings"),
         )
@@ -619,6 +620,7 @@ fn section_card(
         .child(
             div()
                 .text_size(px(15.0))
+                .font_weight(FontWeight::BOLD)
                 .text_color(theme.text_primary)
                 .child(title),
         )

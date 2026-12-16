@@ -1,6 +1,7 @@
 //! Pure-GPUI cross-platform UI library for `deezrs` (no OS-specific crates).
 
 pub mod artwork;
+pub mod fonts;
 pub mod icons;
 pub mod layout;
 pub mod platform;
@@ -12,6 +13,7 @@ pub use artwork::{
     ArtworkCache, ArtworkLookup, DEFAULT_ARTWORK_MAX_BYTES, DEFAULT_ARTWORK_MAX_ENTRIES,
     DEFAULT_DISK_THUMB_MAX_BYTES, DiskThumbCache, LruBudget, select_cover_tier,
 };
+pub use fonts::{BUNDLED_FONTS, FONT_BODY, FONT_DISPLAY, register_fonts};
 pub use icons::{AppAssets, CatalogIcons, FilledIcon, Icon, IconName, all_registered_icon_paths};
 pub use layout::{Breakpoint, SafeAreaInsets};
 pub use platform::{MemoryPlatform, PlatformCapabilities, UiSettings};

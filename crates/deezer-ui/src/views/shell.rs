@@ -7,9 +7,9 @@ use std::time::Duration;
 use deezer_core::models::{Playlist, Track, upgrade_artwork_url};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext, ClipboardEntry, Context, Entity,
-    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Render, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
-    Window, div, ease_out_quint, px, uniform_list,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement, Styled, Window, div, ease_out_quint, px, uniform_list,
 };
 
 use crate::artwork::select_cover_tier;
@@ -289,6 +289,7 @@ impl Render for RootView {
             .h_full()
             .relative()
             .bg(theme.bg_canvas)
+            .font_family(theme.font_body)
             .text_color(theme.text_primary)
             .flex()
             .flex_col()
@@ -594,6 +595,11 @@ fn render_sidebar(
                         d.child(
                             div()
                                 .text_size(px(13.0))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
                                 .text_color(if active {
                                     theme.text_primary
                                 } else {
@@ -665,7 +671,8 @@ fn render_sidebar(
                         .when(show_labels, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(18.0))
+                                    .font_family(theme.font_display)
+                                    .text_size(px(20.0))
                                     .text_color(theme.text_primary)
                                     .child("deezer"),
                             )
@@ -882,6 +889,11 @@ fn render_sidebar(
                                                     .min_w(px(0.0))
                                                     .truncate()
                                                     .text_size(px(12.0))
+                                                    .font_weight(if is_cur {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
                                                     .text_color(if is_cur {
                                                         side_theme.accent
                                                     } else {
@@ -1359,6 +1371,7 @@ fn render_track_context_menu(
             .items_center()
             .gap(px(10.0))
             .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text_primary)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| on_click(cx))
             .child(Icon::new(icon).small().color(theme.text_secondary))

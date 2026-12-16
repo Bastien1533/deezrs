@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, Styled, div, px,
 };
 
 use crate::state::{AppStore, SearchTab, TrackListScope, apply_track_sort_and_filter};
@@ -110,6 +110,7 @@ pub fn render_search(
                 .child(
                     div()
                         .text_size(px(18.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
                         .child("Top Result"),
                 )
@@ -135,6 +136,7 @@ pub fn render_search(
                         .child(
                             div()
                                 .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
                                 .truncate()
                                 .child(top_track.name.clone()),
@@ -178,6 +180,7 @@ pub fn render_search(
                         .child(
                             div()
                                 .text_size(px(18.0))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text_primary)
                                 .child("Tracks"),
                         )
@@ -235,6 +238,7 @@ pub fn render_search(
                 .child(
                     div()
                         .text_size(px(18.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
                         .child("Albums"),
                 )
@@ -265,6 +269,7 @@ pub fn render_search(
                 .child(
                     div()
                         .text_size(px(18.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
                         .child("Artists"),
                 )
@@ -295,6 +300,7 @@ pub fn render_search(
                 .child(
                     div()
                         .text_size(px(18.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
                         .child("Playlists"),
                 )

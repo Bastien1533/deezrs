@@ -8,8 +8,9 @@ use std::ops::Range;
 
 use deezer_core::models::DownloadQuality;
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, relative, uniform_list,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px, relative,
+    uniform_list,
 };
 
 use crate::icons::{FilledIcon, IconName};
@@ -68,7 +69,8 @@ pub fn render_downloads(
                 .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(px(24.0))
+                        .font_family(theme.font_display)
+                        .text_size(px(26.0))
                         .text_color(theme.text_primary)
                         .child("Downloads"),
                 )
@@ -351,6 +353,7 @@ fn render_download_row(
                                     div()
                                         .truncate()
                                         .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text_primary)
                                         .child(row.title),
                                 )

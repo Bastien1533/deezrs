@@ -1,0 +1,16 @@
+Bundled Fonts Notice
+====================
+
+This directory bundles two open-source font families licensed under the
+SIL Open Font License, Version 1.1 (OFL-1.1):
+
+1. Noto Sans (Regular 400, Medium 500, SemiBold 600, Bold 700)
+   - Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+   - Source: Google Fonts
+
+2. Carter One (Regular 400 display)
+   - Copyright 2011 The Carter One Project Authors (https://github.com/google/fonts/tree/main/ofl/carterone)
+   - Designed by Vernon Adams
+   - Source: Google Fonts
+
+Full SIL Open Font License 1.1 terms: https://openfontlicense.org/

@@ -1,8 +1,8 @@
 //! OpenDeezer Connect Device Picker Modal (`OverlayState::ConnectPicker`).
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, Styled, div, px,
 };
 
 use crate::icons::IconName;
@@ -72,6 +72,7 @@ pub fn render_connect_picker(
                         .child(
                             div()
                                 .text_size(px(17.0))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text_primary)
                                 .child("OpenDeezer Connect"),
                         )

@@ -60,6 +60,9 @@ fn main() {
     gpui_platform::application()
         .with_assets(deezer_ui::AppAssets)
         .run(move |cx: &mut App| {
+        if let Err(err) = deezer_ui::register_fonts(cx) {
+            tracing::warn!("failed to register bundled fonts: {err}");
+        }
         let store = cx.new(|cx| {
             AppStore::new(
                 tokio_handle.clone(),

@@ -13,7 +13,7 @@ use deezer_audio::player::PlaybackState;
 use deezer_core::queue::RepeatMode;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
     px, relative,
 };
@@ -240,6 +240,7 @@ pub fn render_player_bar<V: 'static>(
             .overflow_hidden()
             .px(px(12.0))
             .bg(theme.bg_chrome)
+            .font_family(theme.font_body)
             .flex()
             .items_center()
             .justify_between()
@@ -276,6 +277,7 @@ pub fn render_player_bar<V: 'static>(
                             .child(
                                 div()
                                     .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_primary)
                                     .truncate()
                                     .child(
@@ -365,6 +367,7 @@ pub fn render_player_bar<V: 'static>(
         .overflow_hidden()
         .px(px(layout.padding_x))
         .bg(theme.bg_chrome)
+        .font_family(theme.font_body)
         .flex()
         .items_center()
         .justify_between()
@@ -408,6 +411,7 @@ pub fn render_player_bar<V: 'static>(
                         .child(
                             div()
                                 .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
                                 .truncate()
                                 .child(
@@ -820,6 +824,7 @@ pub fn render_sound_popover(
                 .child(
                     div()
                         .text_size(px(15.0))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
                         .child("Sound & Equalizer"),
                 )

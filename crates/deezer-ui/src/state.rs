@@ -1,11 +1,12 @@
 //! Reactive UI application state (`AppModel` + `AppStore`) bridging Tokio
 //! `DeezerClient`, `AudioPlayer`, `PlayQueue`, and `DownloadManager` onto GPUI.
 
+use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use deezer_audio::dsp::{EQ_FREQS, EqConfig, EqPreset};
 use deezer_audio::output::AudioDevice;
@@ -158,6 +159,171 @@ pub enum DownloadsTab {
     Settings,
 }
 
+/// Track list view owning an independent sort preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackListScope {
+    Album,
+    Playlist,
+    Favorites,
+    Artist,
+    Search,
+}
+
+/// Sort key for track tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TrackSortKey {
+    #[default]
+    Default,
+    Title,
+    Artist,
+    Album,
+    Added,
+    Duration,
+}
+
+/// Sort direction for active track table sorting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SortDir {
+    #[default]
+    Asc,
+    Desc,
+}
+
+impl SortDir {
+    pub fn flipped(self) -> Self {
+        match self {
+            Self::Asc => Self::Desc,
+            Self::Desc => Self::Asc,
+        }
+    }
+}
+
+/// Active sort state for a track list view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TrackSort {
+    pub key: TrackSortKey,
+    pub dir: SortDir,
+}
+
+impl TrackSort {
+    pub fn is_default(self) -> bool {
+        matches!(self.key, TrackSortKey::Default)
+    }
+
+    pub fn toggle_key(&mut self, key: TrackSortKey) {
+        if key == TrackSortKey::Default {
+            *self = Self::default();
+            return;
+        }
+        if self.key == key {
+            self.dir = self.dir.flipped();
+        } else {
+            self.key = key;
+            self.dir = if key == TrackSortKey::Added {
+                SortDir::Desc
+            } else {
+                SortDir::Asc
+            };
+        }
+    }
+}
+
+fn cmp_ascii_ci(a: &str, b: &str) -> CmpOrdering {
+    for (ca, cb) in a
+        .bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .zip(b.bytes().map(|c| c.to_ascii_lowercase()))
+    {
+        match ca.cmp(&cb) {
+            CmpOrdering::Equal => continue,
+            non_eq => return non_eq,
+        }
+    }
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+fn dir_ord(ord: CmpOrdering, dir: SortDir) -> CmpOrdering {
+    match dir {
+        SortDir::Asc => ord,
+        SortDir::Desc => ord.reverse(),
+    }
+}
+
+/// Filter (case-insensitive substring over title, artist, album) and stably sort tracks.
+///
+/// Zero-allocation fast path: returns `Arc::clone(tracks)` when filter is empty and `sort.is_default()`.
+pub fn apply_track_sort_and_filter(
+    tracks: &Arc<Vec<Track>>,
+    filter: &str,
+    sort: TrackSort,
+) -> Arc<Vec<Track>> {
+    let q = filter.trim().to_ascii_lowercase();
+    if q.is_empty() && sort.is_default() {
+        return Arc::clone(tracks);
+    }
+
+    let mut out: Vec<Track> = if q.is_empty() {
+        tracks.as_ref().clone()
+    } else {
+        tracks
+            .iter()
+            .filter(|t| {
+                t.name.to_ascii_lowercase().contains(&q)
+                    || t.artist_line().to_ascii_lowercase().contains(&q)
+                    || t.album_name.to_ascii_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect()
+    };
+
+    match sort.key {
+        TrackSortKey::Default => {}
+        TrackSortKey::Title => {
+            out.sort_by(|a, b| {
+                dir_ord(cmp_ascii_ci(&a.name, &b.name), sort.dir)
+                    .then_with(|| cmp_ascii_ci(&a.artist_line(), &b.artist_line()))
+            });
+        }
+        TrackSortKey::Artist => {
+            out.sort_by(|a, b| {
+                dir_ord(cmp_ascii_ci(&a.artist_line(), &b.artist_line()), sort.dir)
+                    .then_with(|| cmp_ascii_ci(&a.name, &b.name))
+            });
+        }
+        TrackSortKey::Album => {
+            out.sort_by(|a, b| {
+                dir_ord(cmp_ascii_ci(&a.album_name, &b.album_name), sort.dir).then_with(|| {
+                    (a.disc_number, a.track_number)
+                        .cmp(&(b.disc_number, b.track_number))
+                        .then_with(|| cmp_ascii_ci(&a.name, &b.name))
+                })
+            });
+        }
+        TrackSortKey::Added => {
+            out.sort_by(|a, b| match (a.added_at, b.added_at) {
+                (Some(ta), Some(tb)) => {
+                    let ord = match sort.dir {
+                        SortDir::Desc => tb.cmp(&ta),
+                        SortDir::Asc => ta.cmp(&tb),
+                    };
+                    ord.then_with(|| cmp_ascii_ci(&a.name, &b.name))
+                }
+                (Some(_), None) => CmpOrdering::Less,
+                (None, Some(_)) => CmpOrdering::Greater,
+                (None, None) => CmpOrdering::Equal,
+            });
+        }
+        TrackSortKey::Duration => {
+            out.sort_by(|a, b| {
+                dir_ord(a.duration_ms.cmp(&b.duration_ms), sort.dir)
+                    .then_with(|| cmp_ascii_ci(&a.name, &b.name))
+            });
+        }
+    }
+
+    Arc::new(out)
+}
+
 /// Active overlay/popover rendered above the main 3-zone shell.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum OverlayState {
@@ -282,6 +448,11 @@ pub struct AppModel {
     pub detail_artist: Option<ArtistPage>,
     pub detail_filter: String,
     pub detail_loading: bool,
+    pub album_sort: TrackSort,
+    pub playlist_sort: TrackSort,
+    pub favorites_sort: TrackSort,
+    pub artist_sort: TrackSort,
+    pub search_sort: TrackSort,
 
     pub current_lyrics: Option<Lyrics>,
     pub downloads: Vec<DownloadRow>,
@@ -368,6 +539,11 @@ impl AppModel {
             detail_artist: None,
             detail_filter: String::new(),
             detail_loading: false,
+            album_sort: TrackSort::default(),
+            playlist_sort: TrackSort::default(),
+            favorites_sort: TrackSort::default(),
+            artist_sort: TrackSort::default(),
+            search_sort: TrackSort::default(),
             current_lyrics: None,
             downloads: Vec::new(),
             local_files: Vec::new(),
@@ -484,6 +660,26 @@ impl AppModel {
     pub fn set_favorite_artists(&mut self, artists: Vec<ArtistInfo>) {
         self.favorite_artist_ids = artists.iter().map(|a| a.id.clone()).collect();
         self.saved_artists = Arc::new(artists);
+    }
+
+    pub fn track_sort(&self, scope: TrackListScope) -> TrackSort {
+        match scope {
+            TrackListScope::Album => self.album_sort,
+            TrackListScope::Playlist => self.playlist_sort,
+            TrackListScope::Favorites => self.favorites_sort,
+            TrackListScope::Artist => self.artist_sort,
+            TrackListScope::Search => self.search_sort,
+        }
+    }
+
+    pub fn toggle_track_sort(&mut self, scope: TrackListScope, key: TrackSortKey) {
+        match scope {
+            TrackListScope::Album => self.album_sort.toggle_key(key),
+            TrackListScope::Playlist => self.playlist_sort.toggle_key(key),
+            TrackListScope::Favorites => self.favorites_sort.toggle_key(key),
+            TrackListScope::Artist => self.artist_sort.toggle_key(key),
+            TrackListScope::Search => self.search_sort.toggle_key(key),
+        }
     }
 
     /// Number of queued tracks remaining after the current cursor.
@@ -1304,6 +1500,7 @@ impl AppStore {
             return;
         }
         self.model.search_query = q.clone();
+        self.model.search_sort = TrackSort::default();
         self.model.record_recent_search(&q);
         self.model.search_loading = true;
         self.model.overlay = OverlayState::None;
@@ -1343,6 +1540,7 @@ impl AppStore {
         let id = album.id.clone();
         self.model.detail_album = Some((album, Arc::new(Vec::new())));
         self.model.detail_filter.clear();
+        self.model.album_sort = TrackSort::default();
         self.model.detail_loading = true;
         self.navigate(Route::AlbumDetail(id.clone()), cx);
 
@@ -1379,6 +1577,7 @@ impl AppStore {
         let id = playlist.id.clone();
         self.model.detail_playlist = Some((playlist, Arc::new(Vec::new())));
         self.model.detail_filter.clear();
+        self.model.playlist_sort = TrackSort::default();
         self.model.detail_loading = true;
         self.navigate(Route::PlaylistDetail(id.clone()), cx);
 
@@ -1407,6 +1606,7 @@ impl AppStore {
     pub fn open_artist(&mut self, artist_id: String, cx: &mut Context<Self>) {
         self.model.detail_loading = true;
         self.model.artist_tab = ArtistTab::Discography;
+        self.model.artist_sort = TrackSort::default();
         self.navigate(Route::ArtistDetail(artist_id.clone()), cx);
 
         let client = self
@@ -2105,6 +2305,16 @@ impl AppStore {
     // Library Favorites & Playlists
     // -------------------------------------------------------------------------
 
+    pub fn toggle_track_sort(
+        &mut self,
+        scope: TrackListScope,
+        key: TrackSortKey,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.toggle_track_sort(scope, key);
+        cx.notify();
+    }
+
     pub fn toggle_favorite(&mut self, track: Track, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
@@ -2116,7 +2326,13 @@ impl AppStore {
             favs.retain(|t| t.id != track.id);
         } else {
             self.model.favorite_ids.insert(track.id.clone());
-            favs.insert(0, track.clone());
+            let mut inserted = track.clone();
+            if inserted.added_at.is_none()
+                && let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH)
+            {
+                inserted.added_at = Some(d.as_secs() as i64);
+            }
+            favs.insert(0, inserted);
         }
         cx.notify();
 

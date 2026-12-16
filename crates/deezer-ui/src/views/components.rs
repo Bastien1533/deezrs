@@ -13,8 +13,11 @@ use gpui::{
 };
 
 use crate::artwork::{ArtworkLookup, fnv1a_64, select_cover_tier};
-use crate::state::{AppStore, OverlayState, Route};
-use crate::theme::{ThemeTokens, explicit_badge, format_duration_ms};
+use crate::icons::{FilledIcon, Icon, IconName};
+use crate::state::{
+    AppStore, OverlayState, Route, SortDir, TrackListScope, TrackSort, TrackSortKey,
+};
+use crate::theme::{ThemeTokens, explicit_badge, format_added_date, format_duration_ms};
 use crate::views::RootView;
 
 /// Render cached `RenderImage` artwork (sized to HiDPI display tier) with synced
@@ -93,20 +96,26 @@ pub fn cover_box<V: 'static>(
             frame.child(shimmer).into_any_element()
         }
         ArtworkLookup::Loading | ArtworkLookup::Empty => {
-            let letter: String = fallback_text
-                .chars()
-                .next()
-                .unwrap_or('♪')
-                .to_ascii_uppercase()
-                .to_string();
-            frame
-                .child(
-                    div()
-                        .text_size(px((size_px * 0.34).clamp(11.0, 40.0)))
-                        .text_color(theme.text_muted)
-                        .child(letter),
-                )
-                .into_any_element()
+            let trimmed = fallback_text.trim();
+            let fallback_el = if trimmed.is_empty() || trimmed == "♪" {
+                Icon::new(IconName::Music)
+                    .with_size(px((size_px * 0.40).clamp(12.0, 36.0)))
+                    .color(theme.text_muted)
+                    .into_any_element()
+            } else {
+                let letter: String = trimmed
+                    .chars()
+                    .next()
+                    .unwrap_or('♪')
+                    .to_ascii_uppercase()
+                    .to_string();
+                div()
+                    .text_size(px((size_px * 0.34).clamp(11.0, 40.0)))
+                    .text_color(theme.text_muted)
+                    .child(letter)
+                    .into_any_element()
+            };
+            frame.child(fallback_el).into_any_element()
         }
     }
 }
@@ -118,7 +127,14 @@ pub fn accent_play_circle(
     is_playing: bool,
     theme: &ThemeTokens,
 ) -> gpui::Stateful<gpui::Div> {
-    let label = if is_playing { "❚❚" } else { "▶" };
+    let icon_sz = (size_px * 0.44).clamp(13.0, 20.0);
+    let icon = Icon::filled(if is_playing {
+        FilledIcon::Pause
+    } else {
+        FilledIcon::Play
+    })
+    .with_size(px(icon_sz))
+    .color(theme.text_on_accent);
     div()
         .id(id.into())
         .w(px(size_px))
@@ -130,19 +146,27 @@ pub fn accent_play_circle(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px((size_px * 0.42).clamp(12.0, 20.0)))
-        .text_color(theme.text_on_accent)
-        .child(label)
+        .when(!is_playing, |d| d.pl(px(1.5)))
+        .child(icon)
 }
 
 /// Subtle icon pill / circle button for transport and header actions.
 pub fn icon_button(
     id: impl Into<SharedString>,
-    label: impl Into<String>,
+    icon: impl Into<Icon>,
     size_px: f32,
     active: bool,
     theme: &ThemeTokens,
 ) -> gpui::Stateful<gpui::Div> {
+    let mut icon = icon.into();
+    if !icon.has_size() {
+        icon = icon.with_size(px((size_px * 0.52).clamp(13.0, 20.0)));
+    }
+    let color = if active {
+        theme.accent
+    } else {
+        theme.text_secondary
+    };
     div()
         .id(id.into())
         .min_w(px(size_px))
@@ -154,13 +178,7 @@ pub fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(14.0))
-        .text_color(if active {
-            theme.accent
-        } else {
-            theme.text_secondary
-        })
-        .child(label.into())
+        .child(icon.color(color))
 }
 
 /// Pill filter tab (e.g. `All`, `Tracks`, `Albums`, `Artists`) with lavender bottom underline.
@@ -259,7 +277,12 @@ pub fn playlist_card(
                             let pname = pl_play.name.clone();
                             store_play.update(cx, |s, cx| s.play_playlist_id(pid, pname, cx));
                         })
-                        .child("▶"),
+                        .pl(px(1.5))
+                        .child(
+                            Icon::filled(FilledIcon::Play)
+                                .with_size(px(14.0))
+                                .color(theme.text_on_accent),
+                        ),
                 )
                 .child(
                     div()
@@ -279,14 +302,16 @@ pub fn playlist_card(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_primary)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
                             let pid = pl_dl.id.clone();
                             store_dl.update(cx, |s, cx| s.download_playlist(pid, cx));
                         })
-                        .child("↓"),
+                        .child(
+                            Icon::new(IconName::Download)
+                                .small()
+                                .color(theme.text_primary),
+                        ),
                 ),
         )
         .child(
@@ -391,7 +416,12 @@ pub fn album_card(
                             let aname = alb_play.name.clone();
                             store_play.update(cx, |s, cx| s.play_album_id(aid, aname, cx));
                         })
-                        .child("▶"),
+                        .pl(px(1.5))
+                        .child(
+                            Icon::filled(FilledIcon::Play)
+                                .with_size(px(14.0))
+                                .color(theme.text_on_accent),
+                        ),
                 )
                 .child(
                     div()
@@ -411,14 +441,16 @@ pub fn album_card(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_primary)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
                             let aid = alb_dl.id.clone();
                             store_dl.update(cx, |s, cx| s.download_album(aid, cx));
                         })
-                        .child("↓"),
+                        .child(
+                            Icon::new(IconName::Download)
+                                .small()
+                                .color(theme.text_primary),
+                        ),
                 ),
         )
         .child(
@@ -509,7 +541,12 @@ pub fn artist_circle_card(
                             let name = aname_mix.clone();
                             store_mix.update(cx, |s, cx| s.start_artist_mix(id, name, cx));
                         })
-                        .child("▶"),
+                        .pl(px(1.5))
+                        .child(
+                            Icon::filled(FilledIcon::Play)
+                                .with_size(px(14.0))
+                                .color(theme.text_on_accent),
+                        ),
                 ),
         )
         .child(
@@ -532,16 +569,243 @@ pub fn artist_circle_card(
         .into_any_element()
 }
 
+/// Column visibility flags for shared track tables & headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackColumns {
+    pub show_album: bool,
+    pub show_added: bool,
+    pub show_track_number: bool,
+}
+
+impl TrackColumns {
+    pub fn album() -> Self {
+        Self {
+            show_album: false,
+            show_added: false,
+            show_track_number: true,
+        }
+    }
+
+    pub fn playlist() -> Self {
+        Self {
+            show_album: true,
+            show_added: true,
+            show_track_number: false,
+        }
+    }
+
+    pub fn standard() -> Self {
+        Self {
+            show_album: true,
+            show_added: false,
+            show_track_number: false,
+        }
+    }
+
+    pub fn compact() -> Self {
+        Self {
+            show_album: false,
+            show_added: false,
+            show_track_number: false,
+        }
+    }
+}
+
+/// Compact sort pill bar rendered above track tables (`Default`, `Title`, `Artist`, optional `Album`/`Added`, `Time`).
+pub fn track_sort_bar(
+    id_prefix: &str,
+    scope: TrackListScope,
+    sort: TrackSort,
+    cols: TrackColumns,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+) -> AnyElement {
+    let mut keys = vec![
+        (TrackSortKey::Default, "Default", "def"),
+        (TrackSortKey::Title, "Title", "title"),
+        (TrackSortKey::Artist, "Artist", "artist"),
+    ];
+    if cols.show_album {
+        keys.push((TrackSortKey::Album, "Album", "album"));
+    }
+    if cols.show_added {
+        keys.push((TrackSortKey::Added, "Added", "added"));
+    }
+    keys.push((TrackSortKey::Duration, "Time", "time"));
+
+    let mut row = div()
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .mr(px(4.0))
+                .child("Sort:"),
+        );
+
+    for (key, label, slug) in keys {
+        let active = sort.key == key;
+        let arrow_icon = if active && key != TrackSortKey::Default {
+            Some(match sort.dir {
+                SortDir::Asc => IconName::ArrowUp,
+                SortDir::Desc => IconName::ArrowDown,
+            })
+        } else {
+            None
+        };
+        let fg_color = if active {
+            theme.text_on_accent
+        } else {
+            theme.text_secondary
+        };
+        let store_click = store.clone();
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("sort-{id_prefix}-{slug}")))
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded(px(999.0))
+                .cursor_pointer()
+                .bg(if active {
+                    theme.accent
+                } else {
+                    theme.bg_surface
+                })
+                .border_1()
+                .border_color(if active {
+                    theme.accent
+                } else {
+                    theme.border_subtle
+                })
+                .hover(|s| {
+                    if active {
+                        s.opacity(0.92)
+                    } else {
+                        s.bg(theme.bg_hover)
+                    }
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_size(px(11.0))
+                .text_color(fg_color)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    store_click.update(cx, |s, cx| s.toggle_track_sort(scope, key, cx));
+                })
+                .child(label)
+                .when_some(arrow_icon, |el, ic| {
+                    el.child(Icon::new(ic).xsmall().color(fg_color))
+                }),
+        );
+    }
+
+    row.into_any_element()
+}
+
+/// Interactive track table column header aligned identically to [`track_row`].
+pub fn track_table_header(
+    id_prefix: &str,
+    scope: TrackListScope,
+    sort: TrackSort,
+    cols: TrackColumns,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+) -> AnyElement {
+    let col_label = |slug: &str,
+                     title: &'static str,
+                     key: TrackSortKey,
+                     right_align: bool|
+     -> gpui::Stateful<gpui::Div> {
+        let active = sort.key == key;
+        let chevron = if active {
+            Some(match sort.dir {
+                SortDir::Asc => IconName::ChevronUp,
+                SortDir::Desc => IconName::ChevronDown,
+            })
+        } else {
+            None
+        };
+        let fg = if active {
+            theme.accent
+        } else {
+            theme.text_muted
+        };
+        let s_click = store.clone();
+        let mut el = div()
+            .id(SharedString::from(format!("hdr-{id_prefix}-{slug}")))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .text_color(fg)
+            .hover(|s| s.text_color(theme.text_primary))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                s_click.update(cx, |s, cx| s.toggle_track_sort(scope, key, cx));
+            });
+        if right_align {
+            el = el.justify_end();
+        }
+        el.child(title)
+            .when_some(chevron, |d, ic| d.child(Icon::new(ic).xsmall().color(fg)))
+    };
+
+    div()
+        .flex_none()
+        .px(px(12.0))
+        .py(px(6.0))
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .text_size(px(10.0))
+        .child(
+            col_label("track", "TRACK", TrackSortKey::Title, false)
+                .flex_1()
+                .min_w(px(180.0)),
+        )
+        .child(div().w(px(124.0)).flex_none())
+        .child(
+            col_label("artist", "ARTIST", TrackSortKey::Artist, false)
+                .w(px(160.0))
+                .flex_none(),
+        )
+        .when(cols.show_album, |el| {
+            el.child(
+                col_label("album", "ALBUM", TrackSortKey::Album, false)
+                    .w(px(160.0))
+                    .flex_none(),
+            )
+        })
+        .when(cols.show_added, |el| {
+            el.child(
+                col_label("added", "ADDED", TrackSortKey::Added, true)
+                    .w(px(84.0))
+                    .flex_none(),
+            )
+        })
+        .child(
+            col_label("time", "TIME", TrackSortKey::Duration, true)
+                .w(px(52.0))
+                .flex_none(),
+        )
+        .into_any_element()
+}
+
 /// Track row matching the official Deezer Album / Playlist / Search tables:
 /// Cover thumb, track title (+ active lavender highlight), `E` badge, lyrics mic icon,
-/// heart (`♥`), `...` context menu, artist name, album name, duration.
+/// heart (`♥`), `...` context menu, artist name, optional album name, optional added date, duration.
 #[allow(clippy::too_many_arguments)]
 pub fn track_row(
     track: &Track,
     row_idx: usize,
     all_tracks: &Arc<Vec<Track>>,
     source_label: &str,
-    show_album_col: bool,
+    cols: TrackColumns,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
@@ -597,7 +861,7 @@ pub fn track_row(
         .child(
             div()
                 .flex_1()
-                .min_w(px(220.0))
+                .min_w(px(180.0))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -626,7 +890,7 @@ pub fn track_row(
                                     theme.text_primary
                                 })
                                 .truncate()
-                                .child(if track.track_number > 0 && !show_album_col {
+                                .child(if track.track_number > 0 && cols.show_track_number {
                                     format!("{}. {}", track.track_number, track.name)
                                 } else {
                                     track.name.clone()
@@ -645,13 +909,15 @@ pub fn track_row(
         // Action icons: lyrics mic, heart, download, ...
         .child(
             div()
+                .w(px(124.0))
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(4.0))
                 .child(
                     icon_button(
                         SharedString::from(format!("trk-lyr-{row_idx}")),
-                        "🎤",
+                        IconName::MicVocal,
                         28.0,
                         false,
                         theme,
@@ -672,7 +938,11 @@ pub fn track_row(
                 .child(
                     icon_button(
                         SharedString::from(format!("trk-fav-{row_idx}")),
-                        if is_fav { "♥" } else { "♡" },
+                        if is_fav {
+                            Icon::filled(FilledIcon::Heart)
+                        } else {
+                            Icon::new(IconName::Heart)
+                        },
                         28.0,
                         is_fav,
                         theme,
@@ -687,7 +957,7 @@ pub fn track_row(
                 .child(
                     icon_button(
                         SharedString::from(format!("trk-dl-{row_idx}")),
-                        "↓",
+                        IconName::Download,
                         28.0,
                         false,
                         theme,
@@ -702,7 +972,7 @@ pub fn track_row(
                 .child(
                     icon_button(
                         SharedString::from(format!("trk-more-{row_idx}")),
-                        "•••",
+                        IconName::Ellipsis,
                         28.0,
                         false,
                         theme,
@@ -722,7 +992,8 @@ pub fn track_row(
         .child(
             div()
                 .id(SharedString::from(format!("trk-art-{row_idx}")))
-                .w(px(180.0))
+                .w(px(160.0))
+                .flex_none()
                 .text_size(px(12.0))
                 .text_color(theme.text_secondary)
                 .hover(|s| s.text_color(theme.text_primary))
@@ -737,7 +1008,7 @@ pub fn track_row(
                 .child(track.artist_line()),
         );
 
-    if show_album_col {
+    if cols.show_album {
         let store_alb = store.clone();
         let alb_id = track.album_id.clone();
         let alb_title = track.album_name.clone();
@@ -745,7 +1016,8 @@ pub fn track_row(
         row = row.child(
             div()
                 .id(SharedString::from(format!("trk-alb-{row_idx}")))
-                .w(px(180.0))
+                .w(px(160.0))
+                .flex_none()
                 .text_size(px(12.0))
                 .text_color(theme.text_secondary)
                 .hover(|s| s.text_color(theme.text_primary))
@@ -766,10 +1038,23 @@ pub fn track_row(
         );
     }
 
+    if cols.show_added {
+        row = row.child(
+            div()
+                .w(px(84.0))
+                .flex_none()
+                .text_size(px(12.0))
+                .text_color(theme.text_muted)
+                .text_right()
+                .child(format_added_date(track.added_at)),
+        );
+    }
+
     // Duration column
     row = row.child(
         div()
             .w(px(52.0))
+            .flex_none()
             .text_size(px(12.0))
             .text_color(theme.text_muted)
             .text_right()
@@ -916,6 +1201,56 @@ pub fn pill_button(
         } else {
             theme.text_primary
         })
+        .child(label.into())
+}
+
+/// Rounded pill button with a leading Lucide/filled [`Icon`].
+pub fn pill_button_icon(
+    id: impl Into<SharedString>,
+    icon: impl Into<Icon>,
+    label: impl Into<String>,
+    filled_accent: bool,
+    theme: &ThemeTokens,
+) -> gpui::Stateful<gpui::Div> {
+    let fg = if filled_accent {
+        theme.text_on_accent
+    } else {
+        theme.text_primary
+    };
+    let mut icon = icon.into();
+    if !icon.has_size() {
+        icon = icon.small();
+    }
+    div()
+        .id(id.into())
+        .px(px(14.0))
+        .py(px(6.0))
+        .rounded(px(999.0))
+        .cursor_pointer()
+        .bg(if filled_accent {
+            theme.accent
+        } else {
+            theme.bg_surface
+        })
+        .border_1()
+        .border_color(if filled_accent {
+            theme.accent
+        } else {
+            theme.border_strong
+        })
+        .hover(|s| {
+            if filled_accent {
+                s.opacity(0.9)
+            } else {
+                s.bg(theme.bg_hover)
+            }
+        })
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(12.0))
+        .text_color(fg)
+        .child(icon.color(fg))
         .child(label.into())
 }
 

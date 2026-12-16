@@ -12,12 +12,12 @@ use gpui::{
     SharedString, Styled, div, px,
 };
 
-use crate::state::{AppStore, SearchTab};
+use crate::state::{AppStore, SearchTab, TrackListScope, apply_track_sort_and_filter};
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
 use crate::views::components::{
-    accent_play_circle, album_card, artist_circle_card, cover_box, pill_button, playlist_card,
-    track_row, underline_tab,
+    TrackColumns, accent_play_circle, album_card, artist_circle_card, cover_box, pill_button,
+    playlist_card, track_row, track_sort_bar, track_table_header, underline_tab,
 };
 
 pub fn render_search(
@@ -25,7 +25,7 @@ pub fn render_search(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (query, loading, results, podcasts, tab) = {
+    let (query, loading, results, podcasts, tab, search_sort) = {
         let s = store.read(cx);
         (
             s.model.search_query.clone(),
@@ -33,6 +33,7 @@ pub fn render_search(
             s.model.search_results.clone(),
             s.model.podcasts.clone(),
             s.model.search_tab,
+            s.model.search_sort,
         )
     };
 
@@ -197,13 +198,31 @@ pub fn render_search(
                         }),
                 )
                 .child({
-                    let tracks_arc = Arc::new(sr.tracks.clone());
+                    let raw_tracks = Arc::new(sr.tracks.clone());
+                    let tracks_arc = apply_track_sort_and_filter(&raw_tracks, "", search_sort);
+                    let cols = TrackColumns::standard();
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(px(4.0))
+                        .child(track_sort_bar(
+                            "search",
+                            TrackListScope::Search,
+                            search_sort,
+                            cols,
+                            theme,
+                            store,
+                        ))
+                        .child(track_table_header(
+                            "search",
+                            TrackListScope::Search,
+                            search_sort,
+                            cols,
+                            theme,
+                            store,
+                        ))
                         .children(tracks_arc.iter().take(limit).enumerate().map(|(i, t)| {
-                            track_row(t, i, &tracks_arc, "Search", true, theme, store, cx)
+                            track_row(t, i, &tracks_arc, "Search", cols, theme, store, cx)
                         }))
                 }),
         );

@@ -13,6 +13,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 
+use crate::icons::{FilledIcon, Icon, IconName};
 use crate::layout::Breakpoint;
 use crate::state::{AppStore, NowPlayingTab, OverlayState};
 use crate::theme::{ThemeTokens, format_duration_ms, quality_badge, quality_badge_label};
@@ -93,7 +94,11 @@ pub fn render_queue_overlay(
                 .child(
                     icon_button(
                         "qo-fav",
-                        if is_fav { "♥" } else { "♡" },
+                        if is_fav {
+                            Icon::filled(FilledIcon::Heart)
+                        } else {
+                            Icon::new(IconName::Heart)
+                        },
                         32.0,
                         is_fav,
                         theme,
@@ -105,7 +110,7 @@ pub fn render_queue_overlay(
                     }),
                 )
                 .child(
-                    icon_button("qo-dl", "↓", 32.0, false, theme).on_mouse_down(
+                    icon_button("qo-dl", IconName::Download, 32.0, false, theme).on_mouse_down(
                         MouseButton::Left,
                         move |_, _, cx| {
                             if let Some(t) = cur_for_dl.clone() {
@@ -301,7 +306,7 @@ pub fn render_queue_overlay(
                                         .child(
                                             icon_button(
                                                 SharedString::from(format!("qo-up-{i}")),
-                                                "↑",
+                                                IconName::ArrowUp,
                                                 26.0,
                                                 false,
                                                 &list_theme,
@@ -318,7 +323,7 @@ pub fn render_queue_overlay(
                                         .child(
                                             icon_button(
                                                 SharedString::from(format!("qo-rm-{i}")),
-                                                "✕",
+                                                IconName::X,
                                                 26.0,
                                                 false,
                                                 &list_theme,
@@ -477,7 +482,7 @@ pub fn render_queue_overlay(
                                         .child(format!("{freq} Hz")),
                                 )
                                 .child(
-                                    icon_button(SharedString::from(format!("qo-eq-m-{band}")), "−", 28.0, false, theme)
+                                    icon_button(SharedString::from(format!("qo-eq-m-{band}")), IconName::Minus, 28.0, false, theme)
                                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                             s_m.update(cx, |s, cx| s.set_eq_band(band, db - 1.5, cx));
                                         }),
@@ -490,7 +495,7 @@ pub fn render_queue_overlay(
                                         .child(format!("{db:+.1} dB")),
                                 )
                                 .child(
-                                    icon_button(SharedString::from(format!("qo-eq-p-{band}")), "+", 28.0, false, theme)
+                                    icon_button(SharedString::from(format!("qo-eq-p-{band}")), IconName::Plus, 28.0, false, theme)
                                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                             s_p.update(cx, |s, cx| s.set_eq_band(band, db + 1.5, cx));
                                         }),
@@ -521,7 +526,8 @@ pub fn render_queue_overlay(
                 .flex()
                 .justify_end()
                 .child(
-                    icon_button("qo-collapse", "⌄", 36.0, false, theme).on_mouse_down(
+                    icon_button("qo-collapse", IconName::ChevronDown, 36.0, false, theme)
+                        .on_mouse_down(
                         MouseButton::Left,
                         move |_, _, cx| {
                             store_close.update(cx, |s, cx| {

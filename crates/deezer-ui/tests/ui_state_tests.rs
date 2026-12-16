@@ -537,3 +537,208 @@ fn reduced_motion_and_connect_settings_persist_via_platform() {
     assert_eq!(reloaded.connect_port, 7777);
     assert_eq!(reloaded.connect_token, "abc-tok");
 }
+
+#[test]
+fn format_added_date_handles_missing_and_leap_dates() {
+    use deezer_ui::format_added_date;
+
+    assert_eq!(format_added_date(None), "—");
+    assert_eq!(format_added_date(Some(0)), "—");
+    assert_eq!(format_added_date(Some(-500)), "—");
+    // 2024-02-29T00:00:00Z
+    assert_eq!(format_added_date(Some(1_709_164_800)), "29/02/2024");
+    // 2026-12-13T14:30:00Z
+    assert_eq!(format_added_date(Some(1_797_172_200)), "13/12/2026");
+}
+
+#[test]
+fn track_sort_toggle_and_apply_across_columns() {
+    use std::sync::Arc;
+    use deezer_ui::{
+        AppModel, Route, SortDir, TrackListScope, TrackSort, TrackSortKey, UiSettings,
+        apply_track_sort_and_filter,
+    };
+
+    // Toggle behavior: Added starts Desc, others start Asc; repeating flips dir; Default resets.
+    let mut sort = TrackSort::default();
+    assert!(sort.is_default());
+
+    sort.toggle_key(TrackSortKey::Added);
+    assert_eq!(sort.key, TrackSortKey::Added);
+    assert_eq!(sort.dir, SortDir::Desc);
+
+    sort.toggle_key(TrackSortKey::Added);
+    assert_eq!(sort.dir, SortDir::Asc);
+
+    sort.toggle_key(TrackSortKey::Title);
+    assert_eq!(sort.key, TrackSortKey::Title);
+    assert_eq!(sort.dir, SortDir::Asc);
+
+    sort.toggle_key(TrackSortKey::Title);
+    assert_eq!(sort.dir, SortDir::Desc);
+
+    sort.toggle_key(TrackSortKey::Default);
+    assert!(sort.is_default());
+
+    use deezer_core::models::Artist;
+
+    // Build test tracks with distinct titles, artists, albums, durations, and added_at.
+    let mut t1 = sample_track("1", "zebra", 240_000);
+    t1.artists = vec![Artist {
+        id: "a1".into(),
+        name: "Charlie".into(),
+        role: None,
+    }];
+    t1.album_name = "Beta Album".into();
+    t1.added_at = Some(100);
+
+    let mut t2 = sample_track("2", "Alpha", 120_000);
+    t2.artists = vec![Artist {
+        id: "a2".into(),
+        name: "alice".into(),
+        role: None,
+    }];
+    t2.album_name = "gamma Album".into();
+    t2.added_at = None;
+
+    let mut t3 = sample_track("3", "middle", 180_000);
+    t3.artists = vec![Artist {
+        id: "a3".into(),
+        name: "Bob".into(),
+        role: None,
+    }];
+    t3.album_name = "alpha Album".into();
+    t3.added_at = Some(300);
+
+    let raw = Arc::new(vec![t1, t2, t3]);
+
+    // Zero-alloc fast path on default sort + empty filter.
+    let same = apply_track_sort_and_filter(&raw, "   ", TrackSort::default());
+    assert!(Arc::ptr_eq(&raw, &same));
+
+    // Title Asc (case-insensitive)
+    let by_title = apply_track_sort_and_filter(
+        &raw,
+        "",
+        TrackSort {
+            key: TrackSortKey::Title,
+            dir: SortDir::Asc,
+        },
+    );
+    let ids_title: Vec<&str> = by_title.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids_title, vec!["2", "3", "1"]);
+
+    // Artist Desc (case-insensitive)
+    let by_artist = apply_track_sort_and_filter(
+        &raw,
+        "",
+        TrackSort {
+            key: TrackSortKey::Artist,
+            dir: SortDir::Desc,
+        },
+    );
+    let ids_artist: Vec<&str> = by_artist.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids_artist, vec!["1", "3", "2"]);
+
+    // Album Asc
+    let by_album = apply_track_sort_and_filter(
+        &raw,
+        "",
+        TrackSort {
+            key: TrackSortKey::Album,
+            dir: SortDir::Asc,
+        },
+    );
+    let ids_album: Vec<&str> = by_album.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids_album, vec!["3", "1", "2"]);
+
+    // Added Desc & Asc: None ALWAYS stays last!
+    let by_added_desc = apply_track_sort_and_filter(
+        &raw,
+        "",
+        TrackSort {
+            key: TrackSortKey::Added,
+            dir: SortDir::Desc,
+        },
+    );
+    let ids_added_desc: Vec<&str> = by_added_desc.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids_added_desc, vec!["3", "1", "2"]);
+
+    let by_added_asc = apply_track_sort_and_filter(
+        &raw,
+        "",
+        TrackSort {
+            key: TrackSortKey::Added,
+            dir: SortDir::Asc,
+        },
+    );
+    let ids_added_asc: Vec<&str> = by_added_asc.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids_added_asc, vec!["1", "3", "2"]);
+
+    // Duration Desc + substring filter combined
+    let filtered_dur = apply_track_sort_and_filter(
+        &raw,
+        "album",
+        TrackSort {
+            key: TrackSortKey::Duration,
+            dir: SortDir::Desc,
+        },
+    );
+    let ids_dur: Vec<&str> = filtered_dur.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids_dur, vec!["1", "3", "2"]);
+
+    // Per-scope independence on AppModel
+    let mut model = AppModel::new(UiSettings::default(), Route::Home);
+    model.toggle_track_sort(TrackListScope::Playlist, TrackSortKey::Added);
+    assert_eq!(model.track_sort(TrackListScope::Playlist).key, TrackSortKey::Added);
+    assert_eq!(model.track_sort(TrackListScope::Playlist).dir, SortDir::Desc);
+    assert!(model.track_sort(TrackListScope::Album).is_default());
+    assert!(model.track_sort(TrackListScope::Favorites).is_default());
+    assert!(model.track_sort(TrackListScope::Artist).is_default());
+    assert!(model.track_sort(TrackListScope::Search).is_default());
+}
+
+#[test]
+fn app_assets_resolves_every_registered_icon_svg() {
+    use deezer_ui::{AppAssets, FilledIcon, all_registered_icon_paths};
+    use gpui::AssetSource as _;
+
+    let registered = all_registered_icon_paths();
+    assert!(registered.len() >= 40);
+
+    for path in &registered {
+        let bytes = AppAssets
+            .load(path.as_ref())
+            .expect("load ok")
+            .unwrap_or_else(|| panic!("missing icon asset for {path}"));
+        let text = std::str::from_utf8(bytes.as_ref()).expect("svg utf8");
+        assert!(text.contains("<svg"), "asset {path} should be valid SVG");
+    }
+
+    // Empty path returns None; missing unknown path returns None.
+    assert!(AppAssets.load("").expect("empty load").is_none());
+    assert!(
+        AppAssets
+            .load("icons/does-not-exist.svg")
+            .expect("missing load")
+            .is_none()
+    );
+
+    // Filled overrides load solid currentColor SVGs.
+    for f in FilledIcon::ALL {
+        let bytes = AppAssets
+            .load(f.path_str())
+            .expect("filled load")
+            .expect("filled bytes");
+        let text = std::str::from_utf8(bytes.as_ref()).expect("utf8");
+        assert!(text.contains("fill=\"currentColor\""));
+    }
+
+    // `list("icons/")` returns sorted, deduplicated entries matching all registered paths.
+    let listed = AppAssets.list("icons/").expect("list icons");
+    let mut expected = listed.clone();
+    expected.sort();
+    expected.dedup();
+    assert_eq!(listed, expected);
+    assert_eq!(listed.len(), registered.len());
+}

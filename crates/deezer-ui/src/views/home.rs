@@ -11,6 +11,7 @@ use gpui::{
     SharedString, Styled, div, px, rgb,
 };
 
+use crate::icons::IconName;
 use crate::layout::Breakpoint;
 use crate::state::{AppStore, Route};
 use crate::theme::{ThemeTokens, explicit_badge};
@@ -246,7 +247,7 @@ pub fn render_home(
                                 .items_center()
                                 .gap(px(6.0))
                                 .child(
-                                    icon_button("rec-prev", "‹", 28.0, false, theme)
+                                    icon_button("rec-prev", IconName::ChevronLeft, 28.0, false, theme)
                                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                             store_rec_prev.update(cx, |s, cx| {
                                                 s.model.carousel_offset_recent =
@@ -256,7 +257,7 @@ pub fn render_home(
                                         }),
                                 )
                                 .child(
-                                    icon_button("rec-next", "›", 28.0, false, theme)
+                                    icon_button("rec-next", IconName::ChevronRight, 28.0, false, theme)
                                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                             store_rec_next.update(cx, |s, cx| {
                                                 s.model.carousel_offset_recent =
@@ -490,7 +491,7 @@ pub fn render_home(
                                     .items_center()
                                     .gap(px(6.0))
                                     .child(
-                                        icon_button("ch-prev", "‹", 28.0, false, theme)
+                                        icon_button("ch-prev", IconName::ChevronLeft, 28.0, false, theme)
                                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                                 store_ch_prev.update(cx, |s, cx| {
                                                     s.model.carousel_offset_charts = s
@@ -502,7 +503,7 @@ pub fn render_home(
                                             }),
                                     )
                                     .child(
-                                        icon_button("ch-next", "›", 28.0, false, theme)
+                                        icon_button("ch-next", IconName::ChevronRight, 28.0, false, theme)
                                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                                 store_ch_next.update(cx, |s, cx| {
                                                     s.model.carousel_offset_charts =

@@ -11,5 +11,6 @@ deezer-audio = { path = "../deezer-audio" }
 deezer-connect = { path = "../deezer-connect" }
 deezer-core = { path = "../deezer-core" }
 gpui.workspace = true
+gpui-kit-assets.workspace = true
 tokio.workspace = true
 tracing.workspace = true

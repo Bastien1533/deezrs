@@ -18,6 +18,7 @@ use gpui::{
     px, relative,
 };
 
+use crate::icons::{FilledIcon, Icon, IconName};
 use crate::layout::Breakpoint;
 use crate::state::{AppStore, NowPlayingTab, OverlayState};
 use crate::theme::{ThemeTokens, format_duration_ms, quality_badge, quality_badge_label};
@@ -305,7 +306,7 @@ pub fn render_player_bar<V: 'static>(
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        icon_button("mini-stop", "■", 44.0, false, theme)
+                        icon_button("mini-stop", FilledIcon::Stop, 44.0, false, theme)
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 store_stop.update(cx, |s, cx| s.stop(cx));
                             }),
@@ -317,7 +318,7 @@ pub fn render_player_bar<V: 'static>(
                             }),
                     )
                     .child(
-                        icon_button("mini-next", "⏭", 44.0, false, theme)
+                        icon_button("mini-next", IconName::SkipForward, 44.0, false, theme)
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 store_next.update(cx, |s, cx| s.next_track(cx));
                             }),
@@ -354,12 +355,9 @@ pub fn render_player_bar<V: 'static>(
     let vol_bounds_move = Rc::clone(vol_bounds);
 
     let track_for_fav = current_track.clone();
-    let repeat_label = match (repeat, layout.compact_transport) {
-        (RepeatMode::Off, _) => "↻",
-        (RepeatMode::All, true) => "↻A",
-        (RepeatMode::All, false) => "↻ All",
-        (RepeatMode::One, true) => "↻1",
-        (RepeatMode::One, false) => "↻ 1",
+    let repeat_icon = match repeat {
+        RepeatMode::One => IconName::Repeat1,
+        RepeatMode::Off | RepeatMode::All => IconName::Repeat,
     };
 
     div()
@@ -435,7 +433,11 @@ pub fn render_player_bar<V: 'static>(
                 .child(
                     icon_button(
                         "pb-fav",
-                        if is_fav { "♥" } else { "♡" },
+                        if is_fav {
+                            Icon::filled(FilledIcon::Heart)
+                        } else {
+                            Icon::new(IconName::Heart)
+                        },
                         28.0,
                         is_fav,
                         theme,
@@ -449,7 +451,7 @@ pub fn render_player_bar<V: 'static>(
                 )
                 .when(layout.show_lyrics_btn, |row| {
                     row.child(
-                        icon_button("pb-lyrics", "🎤", 28.0, false, theme)
+                        icon_button("pb-lyrics", IconName::MicVocal, 28.0, false, theme)
                             .flex_shrink_0()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 store_lyr.update(cx, |s, cx| {
@@ -476,13 +478,13 @@ pub fn render_player_bar<V: 'static>(
                         .items_center()
                         .gap(px(if layout.compact_transport { 4.0 } else { 10.0 }))
                         .child(
-                            icon_button("pb-shuffle", "⇄", 28.0, shuffle, theme)
+                            icon_button("pb-shuffle", IconName::Shuffle, 28.0, shuffle, theme)
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                     store_shuf.update(cx, |s, cx| s.toggle_shuffle(cx));
                                 }),
                         )
                         .child(
-                            icon_button("pb-prev", "⏮", 28.0, false, theme)
+                            icon_button("pb-prev", IconName::SkipBack, 28.0, false, theme)
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                     store_prev.update(cx, |s, cx| s.prev_track(cx));
                                 }),
@@ -494,13 +496,19 @@ pub fn render_player_bar<V: 'static>(
                                 }),
                         )
                         .child(
-                            icon_button("pb-stop", "■", 28.0, false, theme)
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    store_stop.update(cx, |s, cx| s.stop(cx));
-                                }),
+                            icon_button(
+                                "pb-stop",
+                                Icon::filled(FilledIcon::Stop).xsmall(),
+                                28.0,
+                                false,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                store_stop.update(cx, |s, cx| s.stop(cx));
+                            }),
                         )
                         .child(
-                            icon_button("pb-next", "⏭", 28.0, false, theme)
+                            icon_button("pb-next", IconName::SkipForward, 28.0, false, theme)
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                     store_next.update(cx, |s, cx| s.next_track(cx));
                                 }),
@@ -508,7 +516,7 @@ pub fn render_player_bar<V: 'static>(
                         .child(
                             icon_button(
                                 "pb-repeat",
-                                repeat_label,
+                                repeat_icon,
                                 28.0,
                                 repeat != RepeatMode::Off,
                                 theme,
@@ -641,7 +649,7 @@ pub fn render_player_bar<V: 'static>(
                     row.child(quality_badge(theme, format_label, hi_res))
                 })
                 .child(
-                    icon_button("pb-queue-btn", "☰", 30.0, queue_open, theme)
+                    icon_button("pb-queue-btn", IconName::ListMusic, 30.0, queue_open, theme)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             store_queue.update(cx, |s, cx| {
                                 s.toggle_queue_overlay(NowPlayingTab::Artwork, cx);
@@ -652,11 +660,11 @@ pub fn render_player_bar<V: 'static>(
                     icon_button(
                         "pb-mute",
                         if muted || volume <= 0.001 {
-                            "🔇"
+                            IconName::VolumeX
                         } else if volume < 0.5 {
-                            "🔉"
+                            IconName::Volume1
                         } else {
-                            "🔊"
+                            IconName::Volume2
                         },
                         28.0,
                         muted,
@@ -738,13 +746,19 @@ pub fn render_player_bar<V: 'static>(
                     )
                 })
                 .child(
-                    icon_button("pb-connect", "📡", 30.0, connect_highlight, theme)
+                    icon_button("pb-connect", IconName::Cast, 30.0, connect_highlight, theme)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             store_connect.update(cx, |s, cx| s.open_connect_picker(cx));
                         }),
                 )
                 .child(
-                    icon_button("pb-sound-pop", "🎚", 30.0, overlay_eq, theme)
+                    icon_button(
+                        "pb-sound-pop",
+                        IconName::SlidersVertical,
+                        30.0,
+                        overlay_eq,
+                        theme,
+                    )
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             store_sound.update(cx, |s, cx| {
                                 s.model.overlay = match s.model.overlay {
@@ -816,7 +830,7 @@ pub fn render_sound_popover(
                         .child("Sound & Equalizer"),
                 )
                 .child(
-                    icon_button("sp-close", "✕", 28.0, false, theme)
+                    icon_button("sp-close", IconName::X, 28.0, false, theme)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             store_close.update(cx, |s, cx| {
                                 s.model.overlay = OverlayState::None;
@@ -991,7 +1005,7 @@ pub fn render_sound_popover(
                                 .child(
                                     icon_button(
                                         SharedString::from(format!("eq-b-{band}-m")),
-                                        "−",
+                                        IconName::Minus,
                                         22.0,
                                         false,
                                         theme,
@@ -1010,7 +1024,7 @@ pub fn render_sound_popover(
                                 .child(
                                     icon_button(
                                         SharedString::from(format!("eq-b-{band}-p")),
-                                        "+",
+                                        IconName::Plus,
                                         22.0,
                                         false,
                                         theme,

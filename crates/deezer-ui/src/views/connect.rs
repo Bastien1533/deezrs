@@ -5,6 +5,7 @@ use gpui::{
     SharedString, Styled, div, px,
 };
 
+use crate::icons::IconName;
 use crate::state::{AppStore, OverlayState};
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
@@ -93,7 +94,7 @@ pub fn render_connect_picker(
                                     }),
                                 )
                                 .child(
-                                    icon_button("cp-close", "✕", 28.0, false, theme)
+                                    icon_button("cp-close", IconName::X, 28.0, false, theme)
                                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                             store_close.update(cx, |s, cx| {
                                                 s.model.overlay = OverlayState::None;

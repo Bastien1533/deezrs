@@ -358,6 +358,9 @@ pub struct Track {
     pub record_type: String,
     #[serde(default)]
     pub file_sizes: FileSizes,
+    /// Unix epoch timestamp (seconds) when the track was added to a playlist or favourites, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<i64>,
 }
 
 impl Track {

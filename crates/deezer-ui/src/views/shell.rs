@@ -13,10 +13,11 @@ use gpui::{
 };
 
 use crate::artwork::select_cover_tier;
+use crate::icons::{FilledIcon, Icon, IconName};
 use crate::layout::Breakpoint;
 use crate::state::{AppStore, OverlayState, Route};
 use crate::theme::{ThemeTokens, quality_badge};
-use crate::views::components::{cover_box, icon_button, pill_button};
+use crate::views::components::{cover_box, icon_button, pill_button_icon};
 use crate::views::player_bar::PlayerBarView;
 use crate::views::{
     artist, connect, detail, downloads, home, library, login, player_bar, queue_overlay, search,
@@ -556,10 +557,15 @@ fn render_sidebar(
     let store_collapse = store.clone();
     let store_new_pl = store.clone();
 
-    let nav_item = |id: &'static str, icon: &'static str, label: &'static str, target: Route, badge: Option<usize>| {
+    let nav_item = |id: &'static str, icon: Icon, label: &'static str, target: Route, badge: Option<usize>| {
         let active = *route == target;
         let s_nav = store.clone();
         let target_clone = target.clone();
+        let icon_color = if active {
+            theme.accent
+        } else {
+            theme.text_secondary
+        };
         div()
             .id(id)
             .h(px(36.0))
@@ -583,12 +589,7 @@ fn render_sidebar(
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .text_color(if active { theme.accent } else { theme.text_secondary })
-                            .child(icon),
-                    )
+                    .child(icon.medium().color(icon_color))
                     .when(show_labels, |d| {
                         d.child(
                             div()
@@ -657,9 +658,11 @@ fn render_sidebar(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(13.0))
-                                .text_color(theme.text_primary)
-                                .child("♥"),
+                                .child(
+                                    Icon::filled(FilledIcon::Heart)
+                                        .small()
+                                        .color(theme.text_primary),
+                                ),
                         )
                         .when(show_labels, |d| {
                             d.child(
@@ -677,20 +680,22 @@ fn render_sidebar(
                             .items_center()
                             .gap(px(2.0))
                             .child(
-                                icon_button("nav-back", "‹", 26.0, can_back, theme).on_mouse_down(
-                                    MouseButton::Left,
-                                    move |_, _, cx| {
+                                icon_button("nav-back", IconName::ChevronLeft, 26.0, can_back, theme)
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         store_back.update(cx, |s, cx| s.go_back(cx));
-                                    },
-                                ),
+                                    }),
                             )
                             .child(
-                                icon_button("nav-fwd", "›", 26.0, can_fwd, theme).on_mouse_down(
-                                    MouseButton::Left,
-                                    move |_, _, cx| {
-                                        store_fwd.update(cx, |s, cx| s.go_forward(cx));
-                                    },
-                                ),
+                                icon_button(
+                                    "nav-fwd",
+                                    IconName::ChevronRight,
+                                    26.0,
+                                    can_fwd,
+                                    theme,
+                                )
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    store_fwd.update(cx, |s, cx| s.go_forward(cx));
+                                }),
                             ),
                     )
                 }),
@@ -701,11 +706,23 @@ fn render_sidebar(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(nav_item("nav-home", "⌂", "Home", Route::Home, None))
-                .child(nav_item("nav-explore", "◉", "Explore", Route::Explore, None))
+                .child(nav_item(
+                    "nav-home",
+                    Icon::new(IconName::House),
+                    "Home",
+                    Route::Home,
+                    None,
+                ))
+                .child(nav_item(
+                    "nav-explore",
+                    Icon::new(IconName::Compass),
+                    "Explore",
+                    Route::Explore,
+                    None,
+                ))
                 .child(nav_item(
                     "nav-favs",
-                    "♥",
+                    Icon::filled(FilledIcon::Heart),
                     "Favourite tracks",
                     Route::FavouriteTracks,
                     None,
@@ -727,13 +744,37 @@ fn render_sidebar(
                             .child("LIBRARY"),
                     )
                 })
-                .child(nav_item("nav-playlists", "♫", "Playlists", Route::Playlists, None))
-                .child(nav_item("nav-albums", "◔", "Albums", Route::Albums, None))
-                .child(nav_item("nav-artists", "★", "Artists", Route::Artists, None))
-                .child(nav_item("nav-podcasts", "🎙", "Podcasts", Route::Podcasts, None))
+                .child(nav_item(
+                    "nav-playlists",
+                    Icon::new(IconName::ListMusic),
+                    "Playlists",
+                    Route::Playlists,
+                    None,
+                ))
+                .child(nav_item(
+                    "nav-albums",
+                    Icon::new(IconName::Disc3),
+                    "Albums",
+                    Route::Albums,
+                    None,
+                ))
+                .child(nav_item(
+                    "nav-artists",
+                    Icon::new(IconName::User),
+                    "Artists",
+                    Route::Artists,
+                    None,
+                ))
+                .child(nav_item(
+                    "nav-podcasts",
+                    Icon::new(IconName::Mic),
+                    "Podcasts",
+                    Route::Podcasts,
+                    None,
+                ))
                 .child(nav_item(
                     "nav-downloads",
-                    "↓",
+                    Icon::new(IconName::Download),
                     "Downloads",
                     Route::Downloads,
                     Some(active_dl),
@@ -764,7 +805,7 @@ fn render_sidebar(
                                     .child("Playlists"),
                             )
                             .child(
-                                icon_button("sidebar-new-pl", "+", 24.0, false, theme)
+                                icon_button("sidebar-new-pl", IconName::Plus, 24.0, false, theme)
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         store_new_pl.update(cx, |s, cx| {
                                             s.model.show_new_playlist_input = true;
@@ -912,9 +953,13 @@ fn render_remote_banner(
         .justify_between()
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
                 .text_size(px(12.0))
                 .text_color(theme.text_on_accent)
-                .child(format!("📡 Playing on {device_name}")),
+                .child(Icon::new(IconName::Cast).small().color(theme.text_on_accent))
+                .child(format!("Playing on {device_name}")),
         )
         .child(
             div()
@@ -999,10 +1044,9 @@ fn render_top_header(
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(theme.text_muted)
-                                .child("🔍"),
+                            Icon::new(IconName::Search)
+                                .small()
+                                .color(theme.text_muted),
                         )
                         .child(
                             div()
@@ -1029,7 +1073,14 @@ fn render_top_header(
                             .items_center()
                             .gap(px(4.0))
                             .child(
-                                icon_button("top-search-go", "↵", 22.0, true, theme).on_mouse_down(
+                                icon_button(
+                                    "top-search-go",
+                                    IconName::ArrowRight,
+                                    22.0,
+                                    true,
+                                    theme,
+                                )
+                                .on_mouse_down(
                                     MouseButton::Left,
                                     move |_, _, cx| {
                                         let q = q_clone.clone();
@@ -1041,7 +1092,7 @@ fn render_top_header(
                                 ),
                             )
                             .child(
-                                icon_button("top-search-clear", "✕", 22.0, false, theme)
+                                icon_button("top-search-clear", IconName::X, 22.0, false, theme)
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         store_clear.update(cx, |s, cx| {
                                             s.model.search_query.clear();
@@ -1079,21 +1130,23 @@ fn render_top_header(
                 })
                 .when(!matches!(bp, Breakpoint::Compact), |d| {
                     d.child(
-                        icon_button("top-dl-btn", "↓", 30.0, false, theme).on_mouse_down(
-                            MouseButton::Left,
-                            move |_, _, cx| {
-                                store_dl.update(cx, |s, cx| s.navigate(Route::Downloads, cx));
-                            },
-                        ),
+                        icon_button("top-dl-btn", IconName::Download, 30.0, false, theme)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    store_dl.update(cx, |s, cx| s.navigate(Route::Downloads, cx));
+                                },
+                            ),
                     )
                 })
                 .child(
-                    pill_button(
+                    pill_button_icon(
                         "top-profile-settings",
+                        IconName::Settings,
                         if account_name.is_empty() {
-                            "⚙ Settings".to_string()
+                            "Settings".to_string()
                         } else {
-                            format!("⚙ {account_name}")
+                            account_name.to_string()
                         },
                         false,
                         theme,
@@ -1114,11 +1167,11 @@ fn render_compact_tab_bar(
     store: &Entity<AppStore>,
 ) -> AnyElement {
     let tabs = [
-        ("tab-home", "⌂", "Home", Route::Home),
-        ("tab-search", "🔍", "Search", Route::Search),
-        ("tab-lib", "♫", "Library", Route::Playlists),
-        ("tab-dl", "↓", "Downloads", Route::Downloads),
-        ("tab-set", "⚙", "Settings", Route::Settings),
+        ("tab-home", IconName::House, "Home", Route::Home),
+        ("tab-search", IconName::Search, "Search", Route::Search),
+        ("tab-lib", IconName::ListMusic, "Library", Route::Playlists),
+        ("tab-dl", IconName::Download, "Downloads", Route::Downloads),
+        ("tab-set", IconName::Settings, "Settings", Route::Settings),
     ];
 
     div()
@@ -1135,6 +1188,11 @@ fn render_compact_tab_bar(
             let active = *route == target;
             let s_tab = store.clone();
             let t = target.clone();
+            let fg = if active {
+                theme.accent
+            } else {
+                theme.text_secondary
+            };
             div()
                 .id(id)
                 .min_w(px(56.0))
@@ -1149,21 +1207,16 @@ fn render_compact_tab_bar(
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     s_tab.update(cx, |s, cx| s.navigate(t.clone(), cx));
                 })
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .text_color(if active { theme.accent } else { theme.text_secondary })
-                        .child(if target == Route::Downloads && active_dl > 0 {
-                            format!("{icon}({active_dl})")
-                        } else {
-                            icon.to_string()
-                        }),
-                )
+                .child(Icon::new(icon).medium().color(fg))
                 .child(
                     div()
                         .text_size(px(10.0))
                         .text_color(if active { theme.accent } else { theme.text_muted })
-                        .child(label),
+                        .child(if target == Route::Downloads && active_dl > 0 {
+                            format!("{label} ({active_dl})")
+                        } else {
+                            label.to_string()
+                        }),
                 )
         }))
         .into_any_element()
@@ -1216,19 +1269,26 @@ fn render_recent_searches_dropdown(
                         .items_center()
                         .gap(px(4.0))
                         .child(
-                            icon_button("rs-clear", "Clear", 22.0, false, theme).on_mouse_down(
-                                MouseButton::Left,
-                                move |_, _, cx| {
+                            div()
+                                .id("rs-clear")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(999.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.bg_hover))
+                                .text_size(px(11.0))
+                                .text_color(theme.text_secondary)
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                     s_clear.update(cx, |s, cx| {
                                         s.model.recent_searches.clear();
                                         s.model.overlay = OverlayState::None;
                                         cx.notify();
                                     });
-                                },
-                            ),
+                                })
+                                .child("Clear"),
                         )
                         .child(
-                            icon_button("rs-close", "✕", 22.0, false, theme).on_mouse_down(
+                            icon_button("rs-close", IconName::X, 22.0, false, theme).on_mouse_down(
                                 MouseButton::Left,
                                 move |_, _, cx| {
                                     s_close.update(cx, |s, cx| {
@@ -1296,7 +1356,10 @@ fn render_track_context_menu(
     let s_alb = store.clone();
     let s_art = store.clone();
 
-    let ctx_row = |id: &'static str, label: &'static str, on_click: Box<dyn Fn(&mut gpui::App) + 'static>| {
+    let ctx_row = |id: &'static str,
+                   icon: IconName,
+                   label: &'static str,
+                   on_click: Box<dyn Fn(&mut gpui::App) + 'static>| {
         div()
             .id(id)
             .px(px(12.0))
@@ -1304,9 +1367,13 @@ fn render_track_context_menu(
             .rounded(px(8.0))
             .cursor_pointer()
             .hover(|s| s.bg(theme.bg_hover))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
             .text_size(px(13.0))
             .text_color(theme.text_primary)
             .on_mouse_down(MouseButton::Left, move |_, _, cx| on_click(cx))
+            .child(Icon::new(icon).small().color(theme.text_secondary))
             .child(label)
     };
 
@@ -1367,9 +1434,11 @@ fn render_track_context_menu(
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_size(px(14.0))
-                                        .text_color(theme.accent)
-                                        .child("♪"),
+                                        .child(
+                                            Icon::new(IconName::Music)
+                                                .medium()
+                                                .color(theme.accent),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -1394,7 +1463,7 @@ fn render_track_context_menu(
                                 ),
                         )
                         .child(
-                            icon_button("ctx-close", "✕", 26.0, false, theme).on_mouse_down(
+                            icon_button("ctx-close", IconName::X, 26.0, false, theme).on_mouse_down(
                                 MouseButton::Left,
                                 move |_, _, cx| {
                                     s_close.update(cx, |s, cx| {
@@ -1407,7 +1476,8 @@ fn render_track_context_menu(
                 )
                 .child(ctx_row(
                     "ctx-play",
-                    "▶ Play now",
+                    IconName::Play,
+                    "Play now",
                     Box::new(move |cx| {
                         let t = t_play.clone();
                         s_play.update(cx, |s, cx| {
@@ -1418,7 +1488,8 @@ fn render_track_context_menu(
                 ))
                 .child(ctx_row(
                     "ctx-next",
-                    "⏭ Listen next",
+                    IconName::ListStart,
+                    "Listen next",
                     Box::new(move |cx| {
                         let t = t_next.clone();
                         s_next.update(cx, |s, cx| {
@@ -1429,7 +1500,8 @@ fn render_track_context_menu(
                 ))
                 .child(ctx_row(
                     "ctx-queue",
-                    "＋ Add to queue",
+                    IconName::ListPlus,
+                    "Add to queue",
                     Box::new(move |cx| {
                         let t = t_append.clone();
                         s_append.update(cx, |s, cx| {
@@ -1440,7 +1512,8 @@ fn render_track_context_menu(
                 ))
                 .child(ctx_row(
                     "ctx-mix",
-                    "✦ Launch Track mix",
+                    IconName::Radio,
+                    "Launch Track mix",
                     Box::new(move |cx| {
                         let id = t_mix_id.clone();
                         let title = t_mix_title.clone();
@@ -1452,7 +1525,8 @@ fn render_track_context_menu(
                 ))
                 .child(ctx_row(
                     "ctx-fav",
-                    "♥ Toggle Favourite",
+                    IconName::Heart,
+                    "Toggle Favourite",
                     Box::new(move |cx| {
                         let t = t_fav.clone();
                         s_fav.update(cx, |s, cx| {
@@ -1463,7 +1537,8 @@ fn render_track_context_menu(
                 ))
                 .child(ctx_row(
                     "ctx-dl",
-                    "↓ Download track (MP3 320 / setting)",
+                    IconName::Download,
+                    "Download track (MP3 320 / setting)",
                     Box::new(move |cx| {
                         let t = t_dl.clone();
                         s_dl.update(cx, |s, cx| {
@@ -1475,7 +1550,8 @@ fn render_track_context_menu(
                 .when(!album_id.is_empty(), |d| {
                     d.child(ctx_row(
                         "ctx-alb",
-                        "◔ Go to album",
+                        IconName::Disc3,
+                        "Go to album",
                         Box::new(move |cx| {
                             let alb = deezer_core::models::Album {
                                 id: album_id.clone(),
@@ -1493,7 +1569,8 @@ fn render_track_context_menu(
                 .when(!artist_id.is_empty(), |d| {
                     d.child(ctx_row(
                         "ctx-art",
-                        "★ Go to artist",
+                        IconName::User,
+                        "Go to artist",
                         Box::new(move |cx| {
                             let id = artist_id.clone();
                             s_art.update(cx, |s, cx| {

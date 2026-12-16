@@ -12,6 +12,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, px, relative, uniform_list,
 };
 
+use crate::icons::{FilledIcon, IconName};
 use crate::state::{AppStore, DownloadRow, DownloadsTab};
 use crate::theme::{ThemeTokens, format_speed_bps, quality_badge, quality_badge_label};
 use crate::views::RootView;
@@ -296,7 +297,7 @@ fn render_download_row(
             .child(
                 icon_button(
                     SharedString::from(format!("dl-play-{}", row.job_id)),
-                    "▶",
+                    FilledIcon::Play,
                     28.0,
                     false,
                     theme,
@@ -308,7 +309,7 @@ fn render_download_row(
             .child(
                 icon_button(
                     SharedString::from(format!("dl-rev-{}", row.job_id)),
-                    "📁",
+                    IconName::Folder,
                     28.0,
                     false,
                     theme,
@@ -514,7 +515,7 @@ fn render_offline_tab(
                         .child(
                             icon_button(
                                 SharedString::from(format!("local-rev-{i}")),
-                                "📁",
+                                IconName::Folder,
                                 28.0,
                                 false,
                                 &list_theme,

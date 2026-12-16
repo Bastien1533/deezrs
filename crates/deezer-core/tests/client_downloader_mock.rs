@@ -1188,3 +1188,121 @@ async fn favorite_artists_fetches_gw_falls_back_to_rest_and_toggles_favorite() {
             .any(|(m, b)| m == "artist.deleteFavorite" && b.contains("\"ART_ID\":\"999\""))
     );
 }
+
+#[tokio::test]
+async fn playlist_and_favorites_parse_added_at_timestamps() {
+    let base = spawn_mock_server(|req| {
+        if req.target.contains("method=deezer.getUserData") {
+            return MockResponse::json(json!({
+                "error": {},
+                "results": {
+                    "checkForm": "tok-add",
+                    "USER": {
+                        "USER_ID": 77,
+                        "BLOG_NAME": "Listener",
+                        "OPTIONS": {
+                            "license_token": "lic-add",
+                            "web_hq": true
+                        }
+                    }
+                }
+            }));
+        }
+        if req.target.contains("method=playlist.getSongs") {
+            return MockResponse::json(json!({
+                "error": {},
+                "results": {
+                    "data": [
+                        {
+                            "SNG_ID": "101",
+                            "SNG_TITLE": "From DateAdd Int",
+                            "DURATION": "180",
+                            "DATE_ADD": 1765584000
+                        },
+                        {
+                            "SNG_ID": "102",
+                            "SNG_TITLE": "From TimeAdd",
+                            "DURATION": "200",
+                            "DATE_ADD": 0,
+                            "TIME_ADD": "1765497600"
+                        },
+                        {
+                            "SNG_ID": "103",
+                            "SNG_TITLE": "From TsAdd",
+                            "DURATION": "210",
+                            "TS_ADD": 1765411200000_i64
+                        },
+                        {
+                            "SNG_ID": "104",
+                            "SNG_TITLE": "Invalid Date",
+                            "DURATION": "150",
+                            "DATE_ADD": "0000-00-00 00:00:00"
+                        }
+                    ]
+                }
+            }));
+        }
+        if req.target.contains("method=favorite_song.getList") {
+            return MockResponse::json(json!({
+                "error": {},
+                "results": {
+                    "data": [
+                        {
+                            "SNG_ID": "201",
+                            "SNG_TITLE": "Fav ISO DateTime",
+                            "DURATION": "190",
+                            "DATE_FAVORITE": "2026-12-13 14:30:00"
+                        },
+                        {
+                            "SNG_ID": "202",
+                            "SNG_TITLE": "Fav Zero",
+                            "DURATION": "195",
+                            "DATE_ADD": 0
+                        }
+                    ]
+                }
+            }));
+        }
+        MockResponse::json(json!({ "error": {} }))
+    })
+    .await;
+
+    let client = DeezerClient::with_endpoints("valid-arl", endpoints_for(&base)).unwrap();
+    client.login().await.expect("login ok");
+
+    let pl_tracks = client.playlist_tracks("999").await.expect("playlist tracks");
+    assert_eq!(pl_tracks.len(), 4);
+    assert_eq!(pl_tracks[0].added_at, Some(1_765_584_000));
+    assert_eq!(pl_tracks[1].added_at, Some(1_765_497_600));
+    assert_eq!(pl_tracks[2].added_at, Some(1_765_411_200));
+    assert_eq!(pl_tracks[3].added_at, None);
+
+    let fav_tracks = client.favorites().await.expect("favorites");
+    assert_eq!(fav_tracks.len(), 2);
+    assert_eq!(fav_tracks[0].added_at, Some(1_797_172_200));
+    assert_eq!(fav_tracks[1].added_at, None);
+
+    // Also test direct REST track parsing returning `time_add`.
+    let base2 = spawn_mock_server(|req| {
+        if req.target.starts_with("/rest/search") {
+            return MockResponse::json(json!({
+                "data": [
+                    {
+                        "id": 301,
+                        "title": "REST TimeAdd",
+                        "duration": 185,
+                        "time_add": 1765584000,
+                        "artist": { "id": 1, "name": "Art" },
+                        "album": { "id": 2, "title": "Alb" }
+                    }
+                ]
+            }));
+        }
+        MockResponse::json(json!({ "error": {} }))
+    })
+    .await;
+    let client2 = DeezerClient::with_endpoints("", endpoints_for(&base2)).unwrap();
+    let res = client2.search("test").await.expect("rest track parse").tracks;
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].added_at, Some(1_765_584_000));
+}

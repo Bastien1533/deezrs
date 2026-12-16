@@ -6,6 +6,7 @@ use gpui::{
     Styled, div, px,
 };
 
+use crate::icons::{FilledIcon, Icon};
 use crate::state::{AppStore, AuthErrorKind, Route};
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
@@ -96,9 +97,11 @@ pub fn render_login(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(16.0))
-                                .text_color(theme.text_primary)
-                                .child("♥"),
+                                .child(
+                                    Icon::filled(FilledIcon::Heart)
+                                        .small()
+                                        .color(theme.text_primary),
+                                ),
                         )
                         .child(
                             div()

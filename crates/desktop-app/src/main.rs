@@ -57,7 +57,9 @@ fn main() {
     let (media_sync_tx, mut media_sync_rx) = mpsc::unbounded_channel();
     let (media_cmd_tx, mut media_cmd_rx) = mpsc::unbounded_channel();
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application()
+        .with_assets(deezer_ui::AppAssets)
+        .run(move |cx: &mut App| {
         let store = cx.new(|cx| {
             AppStore::new(
                 tokio_handle.clone(),

@@ -1891,6 +1891,108 @@ fn parse_file_sizes(v: &Value) -> FileSizes {
     }
 }
 
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = m as i64;
+    let d = d as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn parse_iso_datetime_secs(s: &str) -> Option<i64> {
+    // Accepts "YYYY-MM-DD" or "YYYY-MM-DD HH:MM:SS" / "YYYY-MM-DDTHH:MM:SS..."
+    let (date_part, time_part) = match s.split_once([' ', 'T']) {
+        Some((d, t)) => (d, Some(t)),
+        None => (s, None),
+    };
+    let mut dp = date_part.split('-');
+    let y: i64 = dp.next()?.parse().ok()?;
+    let m: u32 = dp.next()?.parse().ok()?;
+    let d: u32 = dp.next()?.parse().ok()?;
+    if dp.next().is_some() || y < 1970 || !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m)
+    {
+        return None;
+    }
+
+    let (mut hh, mut mm, mut ss) = (0i64, 0i64, 0i64);
+    if let Some(t) = time_part {
+        let t_clean = t.trim_end_matches('Z').split(['.', '+', '-']).next()?;
+        let mut tp = t_clean.split(':');
+        if let Some(h) = tp.next() {
+            hh = h.parse().ok()?;
+        }
+        if let Some(mi) = tp.next() {
+            mm = mi.parse().ok()?;
+        }
+        if let Some(se) = tp.next() {
+            ss = se.parse().ok()?;
+        }
+        if !(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss) {
+            return None;
+        }
+    }
+
+    let ts = days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss;
+    (ts > 0).then_some(ts)
+}
+
+fn parse_added_at(v: &Value, keys: &[&str]) -> Option<i64> {
+    for &key in keys {
+        let Some(val) = v.get(key) else {
+            continue;
+        };
+        if let Some(n) = val.as_i64() {
+            if n > 0 {
+                return Some(if n > 10_000_000_000 { n / 1000 } else { n });
+            }
+            continue;
+        }
+        if let Some(n) = val.as_u64() {
+            let secs = if n > 10_000_000_000 { n / 1000 } else { n };
+            if secs > 0
+                && let Ok(i) = i64::try_from(secs)
+            {
+                return Some(i);
+            }
+            continue;
+        }
+        if let Some(s) = val.as_str() {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(n) = trimmed.parse::<i64>() {
+                if n > 0 {
+                    return Some(if n > 10_000_000_000 { n / 1000 } else { n });
+                }
+                continue;
+            }
+            if let Some(ts) = parse_iso_datetime_secs(trimmed) {
+                return Some(ts);
+            }
+        }
+    }
+    None
+}
+
 fn parse_gw_track(v: &Value) -> Track {
     let dur_sec = value_to_u64(v.get("DURATION"));
     let art_id = value_to_string(v.get("ART_ID"));
@@ -1957,6 +2059,17 @@ fn parse_gw_track(v: &Value) -> Track {
         copyright: value_to_string(v.get("COPYRIGHT")),
         record_type: String::new(),
         file_sizes: parse_file_sizes(v),
+        added_at: parse_added_at(
+            v,
+            &[
+                "DATE_ADD",
+                "TIME_ADD",
+                "TS_ADD",
+                "DATE_FAVORITE",
+                "time_add",
+                "date_add",
+            ],
+        ),
     }
 }
 
@@ -2047,6 +2160,7 @@ fn parse_rest_track(v: &Value) -> Track {
         copyright: String::new(),
         record_type: value_to_string(album.get("record_type")),
         file_sizes: FileSizes::default(),
+        added_at: parse_added_at(v, &["time_add", "date_add", "DATE_ADD", "TIME_ADD"]),
     }
 }
 
@@ -2236,5 +2350,8 @@ fn merge_track(dst: &mut Track, src: &Track) {
     }
     if dst.file_sizes == FileSizes::default() {
         dst.file_sizes = src.file_sizes;
+    }
+    if dst.added_at.is_none() {
+        dst.added_at = src.added_at;
     }
 }

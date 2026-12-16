@@ -17,6 +17,10 @@ use tracing::debug;
 
 use crate::client::DeezerClient;
 use crate::error::{DeezerError, Result};
+use crate::models::{
+    Album, Artist, ArtistInfo, HomeFeedItem, HomeSection, Playlist, Podcast, RecentlyPlayedItem,
+    Track, picture_url_from_md5,
+};
 use crate::queue::RepeatMode;
 use crate::queue_sync::{
     BoxFuture, CloudQueueBackend, DEFAULT_QUEUE_CONFIGURATION, QueueMutationOutcome,
@@ -35,6 +39,23 @@ pub const MUTATION_PUSH_QUEUE_STATE: &str = "mutation KmpQsPushQueueState($clien
 
 /// Exact `KmpQsPatchQueueState` mutation used by official Deezer clients.
 pub const MUTATION_PATCH_QUEUE_STATE: &str = "mutation KmpQsPatchQueueState($clientDetails: PatchQueueStateClientDetailsInput!, $queueEvents: [PatchQueueStateEventInput!]!, $position: Int!, $progressMS: Int, $previousVersion: String!, $queueConfiguration: String!, $repeatMode: RepeatModeInput!) { patchQueueState(input: { clientDetails: $clientDetails position: $position progressMS: $progressMS previousVersion: $previousVersion queueConfiguration: $queueConfiguration repeatMode: $repeatMode queueEvents: $queueEvents } ) { __typename ... on PatchQueueStateOutput { version updatedAt } ... on PatchQueueStateError { isBadRequest conflict { __typename current { __typename ...QueueStateFragment } } } } } fragment QueueFragment on QueueChunk { id contexts { id content } queueMetadata { queueId chunkMetadataList { id } } mediaList { id type contextId localQueueItemId } } fragment QueueStateFragment on QueueState { position progressMS repeatMode version lastClientDetails { userAgent localQueueID locallyUpdatedAt } queueConfiguration originalQueue { __typename ...QueueFragment } queue { __typename ...QueueFragment } }";
+
+/// Official `me.recentlyPlayed` GraphQL query returning synced Homepage
+/// containers (Albums, Playlists, Artists, Podcasts, and Flow).
+pub const QUERY_RECENTLY_PLAYED: &str = "query RecentlyPlayed($first: Int!) { me { recentlyPlayed(first: $first, support: [ALBUM, PLAYLIST, ARTIST, PODCAST, FLOW, FLOW_CONFIG]) { edges { node { __typename ... on Album { id displayTitle contributorNames releaseDate isExplicit tracksCount cover { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Playlist { id title isFromFavoriteTracks estimatedTracksCount owner { id name } picture { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Artist { id name fansCount picture { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Podcast { id displayTitle description cover { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Flow { id title subTitle cover { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on FlowConfig { id title } } } } } }";
+
+/// Official `me.recommendations.hotTracks` GraphQL query powering personalized
+/// "Mixes inspired by..." track seeds on Deezer's Homepage.
+pub const QUERY_RECOMMENDED_HOT_TRACKS: &str = "query RecommendedHotTracks { me { recommendations { hotTracks { id title duration isExplicit contributorNames album { id displayTitle cover { id urls(pictureRequest: { width: 250, height: 250 }) } } } } } }";
+
+/// Primary server-driven Homepage feed query (`dynamicPage(uri: "home")`).
+pub const QUERY_HOME_DYNAMIC_PAGE: &str = "fragment HomeItemFields on HorizontalGridSectionContentItem { __typename ... on Album { id displayTitle contributorNames releaseDate isExplicit tracksCount cover { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Playlist { id title isFromFavoriteTracks estimatedTracksCount fansCount owner { id name } picture { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Artist { id name fansCount picture { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Podcast { id displayTitle description cover { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on SmartTracklist { id title subTitle cover { id urls(pictureRequest: { width: 250, height: 250 }) } mosaicCover { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Flow { id title subTitle cover { id urls(pictureRequest: { width: 250, height: 250 }) } } } query HomeDynamicPage { dynamicPage(uri: \"home\") { uri title sections(first: 20) { edges { node { __typename ... on HorizontalGridSection { id title subtitle content { items { nodes { item { ...HomeItemFields } } } } } ... on GridOneLineSection { id title subtitle content { items { nodes { item { ...HomeItemFields } } } } } ... on SmallHorizontalGridSection { id title subtitle content { items { nodes { item { ...HomeItemFields } } } } } } } } } }";
+
+/// Structured fallback Homepage feed query (`me.madeForMe` + `me.recommendations`).
+pub const QUERY_HOME_FALLBACK: &str = "query HomeFallbackFeed { me { madeForMe(first: 12) { edges { node { __typename ... on SmartTracklist { id title subTitle cover { id urls(pictureRequest: { width: 250, height: 250 }) } mosaicCover { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Flow { id title subTitle cover { id urls(pictureRequest: { width: 250, height: 250 }) } } } } } recommendations { artistPlaylists(first: 12) { edges { node { id title estimatedTracksCount fansCount owner { id name } picture { id urls(pictureRequest: { width: 250, height: 250 }) } } } } newReleases(first: 12) { edges { node { id displayTitle contributorNames releaseDate isExplicit tracksCount cover { id urls(pictureRequest: { width: 250, height: 250 }) } } } } playlists(first: 12) { edges { node { id title estimatedTracksCount fansCount owner { id name } picture { id urls(pictureRequest: { width: 250, height: 250 }) } } } } artists(first: 12) { edges { node { id name fansCount picture { id urls(pictureRequest: { width: 250, height: 250 }) } } } } } } }";
+
+/// Fetch track IDs for a `SmartTracklist` (e.g. "My top November", "Electro Pop").
+pub const QUERY_SMART_TRACKLIST_TRACKS: &str = "query SmartTracklistTracks($id: ID!) { smartTracklist(smartTracklistId: $id) { id rawTracks { id } } }";
 
 #[derive(Debug, Default)]
 struct CachedJwt {
@@ -202,6 +223,660 @@ impl DeezerPipeQueueBackend {
         }
 
         Err(DeezerError::ArlExpired)
+    }
+
+    /// Fetch the user's official synced Homepage "Recently played" carousel
+    /// (`me.recentlyPlayed` on `pipe.deezer.com/api`) containing Albums, Playlists,
+    /// Artists, Podcasts, and Flow entries.
+    pub async fn fetch_recently_played(&self, first: usize) -> Result<Vec<RecentlyPlayedItem>> {
+        let limit = first.clamp(1, 50) as u64;
+        let val = self
+            .execute_graphql(
+                "RecentlyPlayed",
+                QUERY_RECENTLY_PLAYED,
+                json!({ "first": limit }),
+            )
+            .await?;
+
+        let edges = val
+            .get("data")
+            .and_then(|d| d.get("me"))
+            .and_then(|m| m.get("recentlyPlayed"))
+            .and_then(|rp| rp.get("edges"))
+            .and_then(Value::as_array);
+        let Some(edges) = edges else {
+            return Ok(Vec::new());
+        };
+
+        let mut out = Vec::with_capacity(edges.len());
+        let mut seen = std::collections::HashSet::new();
+        for edge in edges {
+            let Some(node) = edge.get("node") else {
+                continue;
+            };
+            if let Some(item) = parse_recently_played_node(node) {
+                let key = (item.kind_key(), item.id().to_string());
+                if !key.1.is_empty() && seen.insert(key) {
+                    out.push(item);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Fetch personalized track-mix seeds from `me.recommendations.hotTracks`
+    /// on `pipe.deezer.com/api` for the Homepage "Mixes inspired by..." grid.
+    pub async fn fetch_recommended_hot_tracks(&self) -> Result<Vec<Track>> {
+        let val = self
+            .execute_graphql(
+                "RecommendedHotTracks",
+                QUERY_RECOMMENDED_HOT_TRACKS,
+                json!({}),
+            )
+            .await?;
+
+        let arr = val
+            .get("data")
+            .and_then(|d| d.get("me"))
+            .and_then(|m| m.get("recommendations"))
+            .and_then(|r| r.get("hotTracks"))
+            .and_then(Value::as_array);
+        let Some(arr) = arr else {
+            return Ok(Vec::new());
+        };
+
+        let mut out = Vec::with_capacity(arr.len());
+        let mut seen = std::collections::HashSet::new();
+        for node in arr {
+            let id = node
+                .get("id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(ToOwned::to_owned)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            if id.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            let name = node
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let duration_secs = node.get("duration").and_then(Value::as_u64).unwrap_or(0);
+            let explicit = node
+                .get("isExplicit")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let artists: Vec<Artist> = node
+                .get("contributorNames")
+                .and_then(Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(|n| Artist {
+                            id: String::new(),
+                            name: n.to_string(),
+                            role: None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let alb = node.get("album");
+            let album_id = alb
+                .and_then(|a| a.get("id"))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(ToOwned::to_owned)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            let album_name = alb
+                .and_then(|a| a.get("displayTitle"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let (artwork_url, artwork_md5) =
+                pipe_picture_url(alb.and_then(|a| a.get("cover")), "cover");
+
+            out.push(Track {
+                id,
+                name,
+                artists,
+                album_id,
+                album_name,
+                duration_ms: duration_secs.saturating_mul(1000),
+                artwork_url,
+                artwork_md5,
+                explicit,
+                ..Default::default()
+            });
+        }
+        Ok(out)
+    }
+
+    /// Fetch Deezer's auto-generated personalized Homepage feed below Flow:
+    /// tries `dynamicPage(uri: "home")` first, falling back to `me.madeForMe`
+    /// + `me.recommendations` if `dynamicPage` returns empty or errors.
+    pub async fn fetch_home_feed(&self) -> Result<Vec<HomeSection>> {
+        if let Ok(val) = self
+            .execute_graphql("HomeDynamicPage", QUERY_HOME_DYNAMIC_PAGE, json!({}))
+            .await
+        {
+            let sections = parse_dynamic_page_sections(&val);
+            if !sections.is_empty() {
+                return Ok(sections);
+            }
+        }
+
+        let val = self
+            .execute_graphql("HomeFallbackFeed", QUERY_HOME_FALLBACK, json!({}))
+            .await?;
+        Ok(parse_fallback_home_sections(&val))
+    }
+
+    /// Fetch track IDs for a `SmartTracklist` ("Made for you, every day" / "Feeling nostalgic?")
+    /// and hydrate them via `song.getListData`.
+    pub async fn fetch_smart_tracklist_tracks(&self, smart_id: &str) -> Result<Vec<Track>> {
+        let val = self
+            .execute_graphql(
+                "SmartTracklistTracks",
+                QUERY_SMART_TRACKLIST_TRACKS,
+                json!({ "id": smart_id }),
+            )
+            .await?;
+        let ids: Vec<String> = val
+            .get("data")
+            .and_then(|d| d.get("smartTracklist"))
+            .and_then(|s| s.get("rawTracks"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| {
+                        t.get("id").and_then(|v| {
+                            v.as_str()
+                                .map(ToOwned::to_owned)
+                                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                        })
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.client.tracks_by_ids(&ids).await
+    }
+}
+
+fn parse_dynamic_page_sections(val: &Value) -> Vec<HomeSection> {
+    let Some(edges) = val
+        .get("data")
+        .and_then(|d| d.get("dynamicPage"))
+        .and_then(|dp| dp.get("sections"))
+        .and_then(|s| s.get("edges"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for (idx, edge) in edges.iter().enumerate() {
+        let Some(node) = edge.get("node") else {
+            continue;
+        };
+        let title = node
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        // Skip sections already rendered natively at the top of Home.
+        let low = title.to_ascii_lowercase();
+        if low.contains("recently played") || low.contains("mixes inspired") || low == "flow" {
+            continue;
+        }
+        let subtitle = node
+            .get("subtitle")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let id = node
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("dyn-{idx}"));
+
+        let items: Vec<HomeFeedItem> = node
+            .get("content")
+            .and_then(|c| c.get("items"))
+            .and_then(|i| i.get("nodes"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|n| n.get("item").and_then(parse_home_feed_item))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !items.is_empty() {
+            out.push(HomeSection {
+                id,
+                title,
+                subtitle,
+                items,
+            });
+        }
+    }
+    out
+}
+
+fn parse_fallback_home_sections(val: &Value) -> Vec<HomeSection> {
+    let Some(me) = val.get("data").and_then(|d| d.get("me")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+
+    if let Some(edges) = me
+        .get("madeForMe")
+        .and_then(|m| m.get("edges"))
+        .and_then(Value::as_array)
+    {
+        let items: Vec<HomeFeedItem> = edges
+            .iter()
+            .filter_map(|e| e.get("node").and_then(parse_home_feed_item))
+            .collect();
+        if !items.is_empty() {
+            out.push(HomeSection {
+                id: "made-for-you".to_string(),
+                title: "Made for you, every day".to_string(),
+                subtitle: None,
+                items,
+            });
+        }
+    }
+
+    let rec = me.get("recommendations");
+    if let Some(edges) = rec
+        .and_then(|r| r.get("artistPlaylists"))
+        .and_then(|c| c.get("edges"))
+        .and_then(Value::as_array)
+    {
+        let items: Vec<HomeFeedItem> = edges
+            .iter()
+            .filter_map(|e| e.get("node").and_then(parse_home_playlist_node))
+            .collect();
+        if !items.is_empty() {
+            out.push(HomeSection {
+                id: "rec-artist-playlists".to_string(),
+                title: "Recently you've been loving...".to_string(),
+                subtitle: None,
+                items,
+            });
+        }
+    }
+
+    if let Some(edges) = rec
+        .and_then(|r| r.get("newReleases"))
+        .and_then(|c| c.get("edges"))
+        .and_then(Value::as_array)
+    {
+        let items: Vec<HomeFeedItem> = edges
+            .iter()
+            .filter_map(|e| e.get("node").and_then(parse_home_album_node))
+            .collect();
+        if !items.is_empty() {
+            out.push(HomeSection {
+                id: "rec-new-releases".to_string(),
+                title: "New releases for you".to_string(),
+                subtitle: None,
+                items,
+            });
+        }
+    }
+
+    if let Some(edges) = rec
+        .and_then(|r| r.get("playlists"))
+        .and_then(|c| c.get("edges"))
+        .and_then(Value::as_array)
+    {
+        let items: Vec<HomeFeedItem> = edges
+            .iter()
+            .filter_map(|e| e.get("node").and_then(parse_home_playlist_node))
+            .collect();
+        if !items.is_empty() {
+            out.push(HomeSection {
+                id: "rec-playlists".to_string(),
+                title: "Playlists you'll love".to_string(),
+                subtitle: Some("Handmade by our music curators".to_string()),
+                items,
+            });
+        }
+    }
+
+    if let Some(edges) = rec
+        .and_then(|r| r.get("artists"))
+        .and_then(|c| c.get("edges"))
+        .and_then(Value::as_array)
+    {
+        let items: Vec<HomeFeedItem> = edges
+            .iter()
+            .filter_map(|e| e.get("node").and_then(parse_home_artist_node))
+            .collect();
+        if !items.is_empty() {
+            out.push(HomeSection {
+                id: "rec-artists".to_string(),
+                title: "Recommended artists".to_string(),
+                subtitle: None,
+                items,
+            });
+        }
+    }
+
+    out
+}
+
+fn parse_home_feed_item(node: &Value) -> Option<HomeFeedItem> {
+    let typename = node.get("__typename").and_then(Value::as_str)?;
+    match typename {
+        "Album" => parse_home_album_node(node),
+        "Playlist" => parse_home_playlist_node(node),
+        "Artist" => parse_home_artist_node(node),
+        "Podcast" => match parse_recently_played_node(node) {
+            Some(RecentlyPlayedItem::Podcast(p)) => Some(HomeFeedItem::Podcast(p)),
+            _ => None,
+        },
+        "Flow" => match parse_recently_played_node(node) {
+            Some(RecentlyPlayedItem::Flow {
+                id,
+                title,
+                subtitle,
+                artwork_url,
+            }) => Some(HomeFeedItem::Flow {
+                id,
+                title,
+                subtitle,
+                artwork_url,
+            }),
+            _ => None,
+        },
+        "SmartTracklist" => {
+            let id = node
+                .get("id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(ToOwned::to_owned)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            if id.is_empty() {
+                return None;
+            }
+            let title = node
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let subtitle = node
+                .get("subTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let (cover_url, _) = pipe_picture_url(node.get("cover"), "cover");
+            let artwork_url = if !cover_url.is_empty() {
+                cover_url
+            } else {
+                pipe_picture_url(node.get("mosaicCover"), "cover").0
+            };
+            Some(HomeFeedItem::SmartTracklist {
+                id,
+                title,
+                subtitle,
+                artwork_url,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn parse_home_album_node(node: &Value) -> Option<HomeFeedItem> {
+    let mut obj = node.as_object()?.clone();
+    obj.entry("__typename")
+        .or_insert_with(|| Value::String("Album".to_string()));
+    match parse_recently_played_node(&Value::Object(obj)) {
+        Some(RecentlyPlayedItem::Album { album, explicit }) => {
+            Some(HomeFeedItem::Album { album, explicit })
+        }
+        _ => None,
+    }
+}
+
+fn parse_home_playlist_node(node: &Value) -> Option<HomeFeedItem> {
+    let mut obj = node.as_object()?.clone();
+    obj.entry("__typename")
+        .or_insert_with(|| Value::String("Playlist".to_string()));
+    let fans_count = node.get("fansCount").and_then(Value::as_u64).unwrap_or(0);
+    match parse_recently_played_node(&Value::Object(obj)) {
+        Some(RecentlyPlayedItem::Playlist(playlist)) => Some(HomeFeedItem::Playlist {
+            playlist,
+            fans_count,
+            subtitle: String::new(),
+        }),
+        _ => None,
+    }
+}
+
+fn parse_home_artist_node(node: &Value) -> Option<HomeFeedItem> {
+    let mut obj = node.as_object()?.clone();
+    obj.entry("__typename")
+        .or_insert_with(|| Value::String("Artist".to_string()));
+    match parse_recently_played_node(&Value::Object(obj)) {
+        Some(RecentlyPlayedItem::Artist(a)) => Some(HomeFeedItem::Artist(a)),
+        _ => None,
+    }
+}
+
+fn pipe_picture_url(pic: Option<&Value>, fallback_kind: &str) -> (String, String) {
+    let Some(pic) = pic else {
+        return (String::new(), String::new());
+    };
+    let md5 = pic
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let first_url = pic
+        .get("urls")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !first_url.is_empty() {
+        (first_url, md5)
+    } else if !md5.is_empty() {
+        let kind = if md5.contains('-') && fallback_kind == "playlist" {
+            "cover"
+        } else {
+            fallback_kind
+        };
+        (picture_url_from_md5(kind, &md5, 250), md5)
+    } else {
+        (String::new(), md5)
+    }
+}
+
+fn parse_recently_played_node(node: &Value) -> Option<RecentlyPlayedItem> {
+    let typename = node.get("__typename").and_then(Value::as_str)?;
+    let id = node
+        .get("id")
+        .and_then(|v| {
+            v.as_str()
+                .map(ToOwned::to_owned)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
+        .unwrap_or_default();
+    if id.is_empty() {
+        return None;
+    }
+
+    match typename {
+        "Album" => {
+            let name = node
+                .get("displayTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let artists: Vec<Artist> = node
+                .get("contributorNames")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(|n| Artist {
+                            id: String::new(),
+                            name: n.to_string(),
+                            role: None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (artwork_url, artwork_md5) = pipe_picture_url(node.get("cover"), "cover");
+            let release_date = node
+                .get("releaseDate")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let explicit = node
+                .get("isExplicit")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let nb_tracks = node
+                .get("tracksCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            Some(RecentlyPlayedItem::Album {
+                album: Album {
+                    id,
+                    name,
+                    artists,
+                    artwork_url,
+                    artwork_md5,
+                    release_date,
+                    nb_tracks,
+                    ..Default::default()
+                },
+                explicit,
+            })
+        }
+        "Playlist" => {
+            let name = node
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let is_loved_track = node
+                .get("isFromFavoriteTracks")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let track_count = node
+                .get("estimatedTracksCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            let owner = node
+                .get("owner")
+                .and_then(|o| o.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let owner_id = node
+                .get("owner")
+                .and_then(|o| o.get("id"))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(ToOwned::to_owned)
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            let (artwork_url, _) = pipe_picture_url(node.get("picture"), "playlist");
+            Some(RecentlyPlayedItem::Playlist(Playlist {
+                id,
+                name,
+                owner,
+                owner_id,
+                is_loved_track,
+                checksum: String::new(),
+                date_mod: String::new(),
+                track_count,
+                artwork_url,
+            }))
+        }
+        "Artist" => {
+            let name = node
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let nb_fans = node.get("fansCount").and_then(Value::as_u64).unwrap_or(0);
+            let (artwork_url, _) = pipe_picture_url(node.get("picture"), "artist");
+            Some(RecentlyPlayedItem::Artist(ArtistInfo {
+                id,
+                name,
+                artwork_url,
+                nb_fans,
+            }))
+        }
+        "Podcast" => {
+            let name = node
+                .get("displayTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let description = node
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let (artwork_url, _) = pipe_picture_url(node.get("cover"), "talk");
+            Some(RecentlyPlayedItem::Podcast(Podcast {
+                id,
+                name,
+                description,
+                artwork_url,
+                episode_count: 0,
+            }))
+        }
+        "Flow" | "FlowConfig" => {
+            let title = node
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Flow")
+                .to_string();
+            let subtitle = node
+                .get("subTitle")
+                .and_then(Value::as_str)
+                .unwrap_or("Infinite personalized mix")
+                .to_string();
+            let (artwork_url, _) = pipe_picture_url(node.get("cover"), "misc");
+            Some(RecentlyPlayedItem::Flow {
+                id,
+                title,
+                subtitle,
+                artwork_url,
+            })
+        }
+        _ => None,
     }
 }
 

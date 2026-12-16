@@ -1,6 +1,7 @@
 //! Persistent 3-zone official-Deezer shell (`RootView`) + Responsive Compact mode
 //! + Overlays (`RecentSearches`, `SoundPopover`, `TrackContextMenu`, `QueueOverlay`).
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use deezer_core::models::{Playlist, Track, upgrade_artwork_url};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext, ClipboardEntry, Context, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, SharedString, SpringAnimation, SpringConfig,
+    ParentElement, Render, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Window, div, ease_out_quint, px, uniform_list,
 };
 
@@ -43,6 +44,9 @@ pub struct RootView {
     pub player_bar: Entity<PlayerBarView>,
     pub focus_handle: FocusHandle,
     active_input: ActiveInput,
+    home_recent_scroll: ScrollHandle,
+    home_charts_scroll: ScrollHandle,
+    home_feed_scrolls: HashMap<String, ScrollHandle>,
 }
 
 impl RootView {
@@ -69,6 +73,9 @@ impl RootView {
             player_bar,
             focus_handle,
             active_input: ActiveInput::None,
+            home_recent_scroll: ScrollHandle::new(),
+            home_charts_scroll: ScrollHandle::new(),
+            home_feed_scrolls: HashMap::new(),
         }
     }
 
@@ -321,8 +328,18 @@ impl Render for RootView {
                 | Route::Albums
                 | Route::Artists
         );
-        let raw_body =
-            render_route_body(bp, content_width, &route, active_input, &theme, &store, cx);
+        let raw_body = render_route_body(
+            bp,
+            content_width,
+            &route,
+            active_input,
+            &self.home_recent_scroll,
+            &self.home_charts_scroll,
+            &mut self.home_feed_scrolls,
+            &theme,
+            &store,
+            cx,
+        );
 
         let mut shell = div()
             .id("deezrs-root")
@@ -560,6 +577,7 @@ fn wrap_route_scroll(
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .child(body)
     };
 
@@ -576,19 +594,41 @@ fn wrap_route_scroll(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_route_body(
     bp: Breakpoint,
     content_width: f32,
     route: &Route,
     active_input: ActiveInput,
+    home_recent_scroll: &ScrollHandle,
+    home_charts_scroll: &ScrollHandle,
+    home_feed_scrolls: &mut HashMap<String, ScrollHandle>,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     match route {
         Route::Login => login::render_login(active_input, theme, store, cx),
-        Route::Home => home::render_home(bp, false, theme, store, cx),
-        Route::Explore => home::render_home(bp, true, theme, store, cx),
+        Route::Home => home::render_home(
+            bp,
+            false,
+            home_recent_scroll,
+            home_charts_scroll,
+            home_feed_scrolls,
+            theme,
+            store,
+            cx,
+        ),
+        Route::Explore => home::render_home(
+            bp,
+            true,
+            home_recent_scroll,
+            home_charts_scroll,
+            home_feed_scrolls,
+            theme,
+            store,
+            cx,
+        ),
         Route::Search => search::render_search(theme, store, cx),
         Route::FavouriteTracks => detail::render_favorites_detail(
             theme,

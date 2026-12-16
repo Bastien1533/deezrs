@@ -126,12 +126,35 @@ fn app_model_volume_mute_repeat_shuffle_and_recent_lists() {
 
     let t1 = sample_track("1", "One More Time", 320_000);
     let t2 = sample_track("2", "Aerodynamic", 210_000);
-    model.record_recently_played(&t1);
-    model.record_recently_played(&t2);
-    model.record_recently_played(&t1);
+    model.record_recently_played_item(deezer_core::RecentlyPlayedItem::Album {
+        album: deezer_core::Album {
+            id: "alb-1".into(),
+            name: "Discovery".into(),
+            ..Default::default()
+        },
+        explicit: false,
+    });
+    model.record_recently_played_item(deezer_core::RecentlyPlayedItem::Flow {
+        id: "0".into(),
+        title: "Flow".into(),
+        subtitle: "Mix".into(),
+        artwork_url: String::new(),
+    });
+    model.record_recently_played_item(deezer_core::RecentlyPlayedItem::Album {
+        album: deezer_core::Album {
+            id: "alb-1".into(),
+            name: "Discovery".into(),
+            ..Default::default()
+        },
+        explicit: false,
+    });
     assert_eq!(
-        model.recently_played.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-        vec!["1", "2"]
+        model
+            .recently_played
+            .iter()
+            .map(|i| i.dedup_key())
+            .collect::<Vec<_>>(),
+        vec![("album", "alb-1"), ("flow", "0")]
     );
 
     model.set_favorites(vec![t1.clone(), t2.clone()]);
@@ -1035,7 +1058,13 @@ fn app_model_apply_library_snapshot_is_idempotent_and_tracks_changes() {
             ..Default::default()
         }],
         favorite_artists: vec![],
-        listening_history: vec![sample_track("9", "Recent", 200_000)],
+        recently_played: vec![deezer_core::RecentlyPlayedItem::Podcast(
+            deezer_core::Podcast {
+                id: "pod-9".into(),
+                name: "Tech Talk".into(),
+                ..Default::default()
+            },
+        )],
     };
 
     let diff1 = model.apply_library_snapshot(snap.clone());

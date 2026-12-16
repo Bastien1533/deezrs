@@ -24,8 +24,9 @@ use deezer_core::error::DeezerError;
 use deezer_core::library_sync::{LibraryDiff, LibrarySnapshot, LibrarySyncStatus, diff_library};
 use deezer_core::live_ws::{LiveEvent, LiveWsHandle};
 use deezer_core::models::{
-    Account, Album, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, Lyrics,
-    MediaFormat, Playlist, Podcast, PrepareStreamOptions, SearchResults, Track,
+    Account, Album, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, HomeSection,
+    Lyrics, MediaFormat, PlayContext, Playlist, Podcast, PrepareStreamOptions, RecentlyPlayedItem,
+    SearchResults, Track,
 };
 use deezer_core::pipe::DeezerPipeQueueBackend;
 use deezer_core::queue::{PlayQueue, RepeatMode};
@@ -590,7 +591,12 @@ pub struct AppModel {
     pub flow_tracks: Vec<Track>,
     pub flow_active: bool,
     pub flow_refetching: bool,
-    pub recently_played: Vec<Track>,
+    pub mixes_inspired_by: Vec<Track>,
+    pub mixes_refreshing: bool,
+    pub mixes_refresh_offset: usize,
+    pub home_sections: Vec<HomeSection>,
+    pub recently_played: Vec<RecentlyPlayedItem>,
+    pub current_play_context: PlayContext,
     pub favorites: Arc<Vec<Track>>,
     pub favorite_ids: HashSet<String>,
     pub user_playlists: Arc<Vec<Playlist>>,
@@ -693,7 +699,12 @@ impl AppModel {
             flow_tracks: Vec::new(),
             flow_active: false,
             flow_refetching: false,
+            mixes_inspired_by: Vec::new(),
+            mixes_refreshing: false,
+            mixes_refresh_offset: 0,
+            home_sections: Vec::new(),
             recently_played: Vec::new(),
+            current_play_context: PlayContext::Unknown,
             favorites: Arc::new(Vec::new()),
             favorite_ids: HashSet::new(),
             user_playlists: Arc::new(Vec::new()),
@@ -877,9 +888,15 @@ impl AppModel {
         self.recent_searches.truncate(12);
     }
 
-    pub fn record_recently_played(&mut self, track: &Track) {
-        self.recently_played.retain(|t| t.id != track.id);
-        self.recently_played.insert(0, track.clone());
+    pub fn record_recently_played_item(&mut self, item: RecentlyPlayedItem) {
+        if item.id().is_empty() {
+            return;
+        }
+        let kind = item.kind_key();
+        let id = item.id().to_string();
+        self.recently_played
+            .retain(|existing| !(existing.kind_key() == kind && existing.id() == id));
+        self.recently_played.insert(0, item);
         self.recently_played.truncate(30);
     }
 
@@ -905,7 +922,7 @@ impl AppModel {
             favorites: (*self.favorites).clone(),
             saved_albums: (*self.saved_albums).clone(),
             favorite_artists: (*self.saved_artists).clone(),
-            listening_history: self.recently_played.clone(),
+            recently_played: self.recently_played.clone(),
         }
     }
 
@@ -925,8 +942,8 @@ impl AppModel {
         if diff.favorite_artists_changed {
             self.set_favorite_artists(snap.favorite_artists);
         }
-        if diff.history_changed && !snap.listening_history.is_empty() {
-            self.recently_played = snap.listening_history;
+        if diff.history_changed && !snap.recently_played.is_empty() {
+            self.recently_played = snap.recently_played;
         }
         diff
     }
@@ -1056,7 +1073,6 @@ impl AppModel {
                 self.position_ms = 0;
                 if let Some(next) = self.queue.next_track().cloned() {
                     self.duration_ms = next.duration_ms;
-                    self.record_recently_played(&next);
                     Some(next)
                 } else {
                     self.playback_state = PlaybackState::Stopped;
@@ -1078,7 +1094,6 @@ impl AppModel {
                     }
                     self.duration_ms = next.duration_ms;
                     self.position_ms = 0;
-                    self.record_recently_played(&next);
                 }
                 None
             }
@@ -1854,6 +1869,12 @@ impl AppStore {
         self.model.flow_tracks.clear();
         self.model.flow_active = false;
         self.model.flow_refetching = false;
+        self.model.mixes_inspired_by.clear();
+        self.model.mixes_refreshing = false;
+        self.model.mixes_refresh_offset = 0;
+        self.model.home_sections.clear();
+        self.model.recently_played.clear();
+        self.model.current_play_context = PlayContext::Unknown;
         self.model.auth_error = AuthErrorKind::None;
         self.model.nav.reset_to(Route::Login);
         self.persist_settings();
@@ -1865,26 +1886,47 @@ impl AppStore {
             self.load_public_charts(cx);
             return;
         };
+        let pipe = self.pipe_backend.clone();
         self.model.library_sync_status = LibrarySyncStatus::Syncing;
         let handle = self.tokio.clone();
         cx.spawn(async move |this, cx| {
             let res = handle
                 .spawn(async move {
-                    let (charts, flow, favs, playlists, fav_albums, fav_artists, history) = tokio::join!(
+                    let rp_fut = async {
+                        match pipe {
+                            Some(ref p) => p.fetch_recently_played(24).await,
+                            None => Ok(Vec::new()),
+                        }
+                    };
+                    let hot_fut = async {
+                        match pipe {
+                            Some(ref p) => p.fetch_recommended_hot_tracks().await,
+                            None => Ok(Vec::new()),
+                        }
+                    };
+                    let feed_fut = async {
+                        match pipe {
+                            Some(ref p) => p.fetch_home_feed().await,
+                            None => Ok(Vec::new()),
+                        }
+                    };
+                    let (charts, flow, favs, playlists, fav_albums, fav_artists, recent, hot, feed) = tokio::join!(
                         client.charts("0"),
                         client.flow(),
                         client.favorites(),
                         client.playlists(),
                         client.favorite_albums(),
                         client.favorite_artists(),
-                        client.listening_history(30),
+                        rp_fut,
+                        hot_fut,
+                        feed_fut,
                     );
-                    (charts, flow, favs, playlists, fav_albums, fav_artists, history)
+                    (charts, flow, favs, playlists, fav_albums, fav_artists, recent, hot, feed)
                 })
                 .await;
 
             let _ = this.update(cx, |store, cx| {
-                if let Ok((charts, flow, favs, playlists, fav_albums, fav_artists, history)) = res {
+                if let Ok((charts, flow, favs, playlists, fav_albums, fav_artists, recent, hot, feed)) = res {
                     if let Ok(ch) = charts {
                         store.model.charts = Some(ch);
                     }
@@ -1903,10 +1945,20 @@ impl AppStore {
                     if let Ok(arts) = fav_artists {
                         store.model.set_favorite_artists(arts);
                     }
-                    if let Ok(hist) = history
-                        && !hist.is_empty()
+                    if let Ok(rp) = recent
+                        && !rp.is_empty()
                     {
-                        store.model.recently_played = hist;
+                        store.model.recently_played = rp;
+                    }
+                    if let Ok(ht) = hot
+                        && !ht.is_empty()
+                    {
+                        store.model.mixes_inspired_by = ht;
+                    }
+                    if let Ok(secs) = feed
+                        && !secs.is_empty()
+                    {
+                        store.model.home_sections = secs;
                     }
                     let now_unix = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -1915,6 +1967,61 @@ impl AppStore {
                     store.model.library_sync_status = LibrarySyncStatus::Synced { at_unix: now_unix };
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Refresh the Homepage "Mixes inspired by..." grid from `me.recommendations.hotTracks`
+    /// and a fresh Flow batch, advancing `mixes_refresh_offset` so repeated clicks rotate
+    /// through fresh seeds.
+    pub fn refresh_mixes_inspired_by(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            self.model.mixes_refresh_offset = self.model.mixes_refresh_offset.wrapping_add(12);
+            cx.notify();
+            return;
+        };
+        if self.model.mixes_refreshing {
+            return;
+        }
+        self.model.mixes_refreshing = true;
+        self.model.mixes_refresh_offset = self.model.mixes_refresh_offset.wrapping_add(12);
+        cx.notify();
+
+        let pipe = self.pipe_backend.clone();
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move {
+                    let hot_fut = async {
+                        match pipe {
+                            Some(ref p) => p.fetch_recommended_hot_tracks().await,
+                            None => Ok(Vec::new()),
+                        }
+                    };
+                    tokio::join!(hot_fut, client.flow())
+                })
+                .await;
+
+            let _ = this.update(cx, |store, cx| {
+                store.model.mixes_refreshing = false;
+                if let Ok((hot_res, flow_res)) = res {
+                    if let Ok(hot) = hot_res
+                        && !hot.is_empty()
+                    {
+                        store.model.mixes_inspired_by = hot;
+                    }
+                    if let Ok(fl) = flow_res
+                        && !fl.is_empty()
+                    {
+                        for t in fl {
+                            if !store.model.flow_tracks.iter().any(|x| x.id == t.id) {
+                                store.model.flow_tracks.push(t);
+                            }
+                        }
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -2068,7 +2175,9 @@ impl AppStore {
         }
         self.model.flow_active = false;
         self.model.flow_refetching = false;
-        self.model.current_source_label = source_label.into();
+        let source = source_label.into();
+        self.model.current_source_label = source.clone();
+        self.infer_play_context_and_record_recent(&source);
         self.pending_resume_seek_ms = None;
         if self.model.queue_sync.pending_remote().is_some() {
             self.model.queue_sync.take_over_from_pending();
@@ -2080,6 +2189,114 @@ impl AppStore {
         }
         self.schedule_cloud_queue_sync(CloudSyncOp::Push, true, true, 150, cx);
         cx.notify();
+    }
+
+    fn infer_play_context_and_record_recent(&mut self, source_label: &str) {
+        if source_label == "Flow" {
+            self.model.current_play_context = PlayContext::Flow("0".to_string());
+            self.model
+                .record_recently_played_item(RecentlyPlayedItem::Flow {
+                    id: "0".to_string(),
+                    title: "Flow".to_string(),
+                    subtitle: "Infinite personalized mix".to_string(),
+                    artwork_url: String::new(),
+                });
+            return;
+        }
+        match self.model.nav.current().clone() {
+            Route::AlbumDetail(id) => {
+                self.model.current_play_context = PlayContext::Album(id.clone());
+                if let Some((ref album, ref tracks)) = self.model.detail_album
+                    && album.id == id
+                {
+                    let explicit = tracks.iter().any(|t| t.explicit);
+                    self.model
+                        .record_recently_played_item(RecentlyPlayedItem::Album {
+                            album: album.clone(),
+                            explicit,
+                        });
+                }
+            }
+            Route::PlaylistDetail(id) => {
+                self.model.current_play_context = PlayContext::Playlist(id.clone());
+                if let Some((ref pl, _)) = self.model.detail_playlist
+                    && pl.id == id
+                {
+                    self.model
+                        .record_recently_played_item(RecentlyPlayedItem::Playlist(pl.clone()));
+                }
+            }
+            Route::FavouriteTracks => {
+                let uid = self.model.account.user_id.clone();
+                self.model.current_play_context = PlayContext::Favorites(uid.clone());
+                let loved_pl = self
+                    .model
+                    .user_playlists
+                    .iter()
+                    .find(|p| p.is_loved_track)
+                    .cloned()
+                    .unwrap_or_else(|| Playlist {
+                        id: if uid.is_empty() {
+                            "loved".to_string()
+                        } else {
+                            uid
+                        },
+                        name: "Favourite tracks".to_string(),
+                        owner: self.model.account.name.clone(),
+                        owner_id: self.model.account.user_id.clone(),
+                        is_loved_track: true,
+                        checksum: String::new(),
+                        date_mod: String::new(),
+                        track_count: self.model.favorites.len() as u32,
+                        artwork_url: String::new(),
+                    });
+                self.model
+                    .record_recently_played_item(RecentlyPlayedItem::Playlist(loved_pl));
+            }
+            Route::ArtistDetail(id) => {
+                self.model.current_play_context = PlayContext::Artist(id.clone());
+                if let Some(ref page) = self.model.detail_artist
+                    && page.artist.id == id
+                {
+                    self.model
+                        .record_recently_played_item(RecentlyPlayedItem::Artist(
+                            page.artist.clone(),
+                        ));
+                }
+            }
+            _ => {
+                self.model.current_play_context = PlayContext::Unknown;
+            }
+        }
+    }
+
+    pub fn play_podcast(&mut self, podcast: Podcast, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let pid = podcast.id.clone();
+        let pname = podcast.name.clone();
+        let pod_clone = podcast.clone();
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.podcast_episodes(&pid).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                if let Ok(Ok(episodes)) = res {
+                    let tracks: Vec<Track> = episodes.into_iter().map(|e| e.as_track()).collect();
+                    if !tracks.is_empty() {
+                        store.play_tracks(tracks, 0, pname, cx);
+                        store.model.current_play_context = PlayContext::Podcast(pod_clone.id.clone());
+                        store
+                            .model
+                            .record_recently_played_item(RecentlyPlayedItem::Podcast(pod_clone));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn play_single_track(
@@ -2252,14 +2469,43 @@ impl AppStore {
         .detach();
     }
 
-    pub fn play_album_id(&mut self, album_id: String, name: String, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
+    pub fn play_smart_tracklist(&mut self, smart_id: String, title: String, cx: &mut Context<Self>) {
+        let Some(pipe) = self.pipe_backend.clone() else {
+            self.start_flow(cx);
             return;
         };
         let handle = self.tokio.clone();
         cx.spawn(async move |this, cx| {
             let res = handle
-                .spawn(async move { client.album_tracks(&album_id).await })
+                .spawn(async move { pipe.fetch_smart_tracklist_tracks(&smart_id).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                if let Ok(Ok(tracks)) = res
+                    && !tracks.is_empty()
+                {
+                    let label = if title.is_empty() {
+                        "Made for you".to_string()
+                    } else {
+                        title
+                    };
+                    store.play_tracks(tracks, 0, label, cx);
+                } else {
+                    store.start_flow(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn play_album_id(&mut self, album_id: String, name: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let aid = album_id.clone();
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.album_tracks(&aid).await })
                 .await;
             let _ = this.update(cx, |store, cx| {
                 if let Ok(Ok(tracks)) = res {
@@ -2269,6 +2515,22 @@ impl AppStore {
                         name
                     };
                     store.play_tracks(tracks, 0, label, cx);
+                    store.model.current_play_context = PlayContext::Album(album_id.clone());
+                    if let Some(alb) = store
+                        .model
+                        .saved_albums
+                        .iter()
+                        .find(|a| a.id == album_id)
+                        .cloned()
+                    {
+                        store
+                            .model
+                            .record_recently_played_item(RecentlyPlayedItem::Album {
+                                album: alb,
+                                explicit: false,
+                            });
+                    }
+                    cx.notify();
                 }
             });
         })
@@ -2279,10 +2541,11 @@ impl AppStore {
         let Some(client) = self.client.clone() else {
             return;
         };
+        let pid = playlist_id.clone();
         let handle = self.tokio.clone();
         cx.spawn(async move |this, cx| {
             let res = handle
-                .spawn(async move { client.playlist_tracks(&playlist_id).await })
+                .spawn(async move { client.playlist_tracks(&pid).await })
                 .await;
             let _ = this.update(cx, |store, cx| {
                 if let Ok(Ok(tracks)) = res {
@@ -2292,6 +2555,19 @@ impl AppStore {
                         name
                     };
                     store.play_tracks(tracks, 0, label, cx);
+                    store.model.current_play_context = PlayContext::Playlist(playlist_id.clone());
+                    if let Some(pl) = store
+                        .model
+                        .user_playlists
+                        .iter()
+                        .find(|p| p.id == playlist_id)
+                        .cloned()
+                    {
+                        store
+                            .model
+                            .record_recently_played_item(RecentlyPlayedItem::Playlist(pl));
+                    }
+                    cx.notify();
                 }
             });
         })
@@ -2576,7 +2852,6 @@ impl AppStore {
         self.model.position_ms = resume_seek_ms.unwrap_or(0);
         self.model.duration_ms = track.duration_ms;
         self.model.current_lyrics = None;
-        self.model.record_recently_played(&track);
         self.sync_media_controls();
         self.sync_clock(cx);
         self.maybe_refetch_flow(false, cx);
@@ -2591,6 +2866,7 @@ impl AppStore {
         let tid = track.id.clone();
         let next_tid = self.model.queue.peek_next().map(|t| t.id.clone());
         let is_shuffle = self.model.queue.is_shuffled();
+        let play_ctx = self.model.current_play_context.clone();
         let dur_ms = track.duration_ms;
         let report_listen = self.model.settings.scrobble_listening_history
             && self.model.settings.cloud_write_policy != CloudWritePolicy::ReadOnly
@@ -2630,6 +2906,7 @@ impl AppStore {
                         let tid_log = tid.clone();
                         let fmt_log = plan.format.clone();
                         let next_log = next_tid.clone();
+                        let ctx_log = play_ctx.clone();
                         tokio::spawn(async move {
                             let _ = c_log
                                 .log_listen_stream(
@@ -2637,6 +2914,7 @@ impl AppStore {
                                     &fmt_log,
                                     is_shuffle,
                                     next_log.as_deref(),
+                                    &ctx_log,
                                 )
                                 .await;
                         });
@@ -2859,31 +3137,38 @@ impl AppStore {
             self.model.library_sync_status = LibrarySyncStatus::Syncing;
             cx.notify();
         }
+        let pipe = self.pipe_backend.clone();
         let inflight = self.library_sync_inflight.clone();
         let handle = self.tokio.clone();
         cx.spawn(async move |this, cx| {
             let res = handle
                 .spawn(async move {
-                    let (playlists, favorites, saved_albums, favorite_artists, listening_history) = tokio::join!(
+                    let rp_fut = async {
+                        match pipe {
+                            Some(p) => p.fetch_recently_played(24).await,
+                            None => Ok(Vec::new()),
+                        }
+                    };
+                    let (playlists, favorites, saved_albums, favorite_artists, recently_played) = tokio::join!(
                         client.playlists(),
                         client.favorites(),
                         client.favorite_albums(),
                         client.favorite_artists(),
-                        client.listening_history(30),
+                        rp_fut,
                     );
                     (
                         playlists,
                         favorites,
                         saved_albums,
                         favorite_artists,
-                        listening_history,
+                        recently_played,
                     )
                 })
                 .await;
             inflight.store(false, Ordering::Release);
 
             let _ = this.update(cx, |store, cx| {
-                let Ok((playlists, favorites, saved_albums, favorite_artists, listening_history)) =
+                let Ok((playlists, favorites, saved_albums, favorite_artists, recently_played)) =
                     res
                 else {
                     return;
@@ -2914,7 +3199,10 @@ impl AppStore {
                     favorites: favorites.unwrap_or(cur_snap.favorites),
                     saved_albums: saved_albums.unwrap_or(cur_snap.saved_albums),
                     favorite_artists: favorite_artists.unwrap_or(cur_snap.favorite_artists),
-                    listening_history: listening_history.unwrap_or(cur_snap.listening_history),
+                    recently_played: recently_played
+                        .ok()
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(cur_snap.recently_played),
                 };
 
                 let diff = store.model.apply_library_snapshot(next_snap);

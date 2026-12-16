@@ -542,6 +542,132 @@ pub struct Podcast {
     pub episode_count: u32,
 }
 
+/// One container/item in Deezer's synced Homepage "Recently played" carousel
+/// (`pipe.deezer.com/api` `me.recentlyPlayed` union `RecentlyPlayedContent`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecentlyPlayedItem {
+    Album {
+        album: Album,
+        #[serde(default)]
+        explicit: bool,
+    },
+    Playlist(Playlist),
+    Artist(ArtistInfo),
+    Podcast(Podcast),
+    Flow {
+        id: String,
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        #[serde(default)]
+        artwork_url: String,
+    },
+}
+
+impl RecentlyPlayedItem {
+    pub fn kind_key(&self) -> &'static str {
+        match self {
+            Self::Album { .. } => "album",
+            Self::Playlist(_) => "playlist",
+            Self::Artist(_) => "artist",
+            Self::Podcast(_) => "podcast",
+            Self::Flow { .. } => "flow",
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Album { album, .. } => &album.id,
+            Self::Playlist(p) => &p.id,
+            Self::Artist(a) => &a.id,
+            Self::Podcast(p) => &p.id,
+            Self::Flow { id, .. } => id,
+        }
+    }
+
+    pub fn dedup_key(&self) -> (&'static str, &str) {
+        (self.kind_key(), self.id())
+    }
+}
+
+/// One item inside a personalized Homepage section carousel
+/// (`dynamicPage(uri: "home")` / `madeForMe` / `recommendations`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HomeFeedItem {
+    Album {
+        album: Album,
+        #[serde(default)]
+        explicit: bool,
+    },
+    Playlist {
+        playlist: Playlist,
+        #[serde(default)]
+        fans_count: u64,
+        #[serde(default)]
+        subtitle: String,
+    },
+    Artist(ArtistInfo),
+    Podcast(Podcast),
+    SmartTracklist {
+        id: String,
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        #[serde(default)]
+        artwork_url: String,
+    },
+    Flow {
+        id: String,
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        #[serde(default)]
+        artwork_url: String,
+    },
+}
+
+/// One auto-generated Homepage carousel section below Flow.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HomeSection {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    pub items: Vec<HomeFeedItem>,
+}
+
+/// Playback container context reported to Deezer (`gw log.listen` `ctxt`),
+/// allowing official Deezer's Homepage "Recently played" carousel to reflect
+/// Albums, Playlists, Favourite tracks, Artists, Podcasts, and Flow played in `deezrs`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PlayContext {
+    #[default]
+    Unknown,
+    Album(String),
+    Playlist(String),
+    Favorites(String),
+    Artist(String),
+    Podcast(String),
+    Flow(String),
+    Track(String),
+}
+
+impl PlayContext {
+    /// Wire `(ctxt.t, ctxt.id)` pair matching official Deezer web client `log.listen`.
+    pub fn to_gw_ctxt<'a>(&'a self, fallback_track_id: &'a str) -> (&'static str, &'a str) {
+        match self {
+            Self::Album(id) if !id.is_empty() => ("album_page", id.as_str()),
+            Self::Playlist(id) if !id.is_empty() => ("playlist_page", id.as_str()),
+            Self::Favorites(uid) if !uid.is_empty() => ("loved", uid.as_str()),
+            Self::Artist(id) if !id.is_empty() => ("artist_top", id.as_str()),
+            Self::Podcast(id) if !id.is_empty() => ("show_page", id.as_str()),
+            Self::Flow(id) => ("flow", if id.is_empty() { "0" } else { id.as_str() }),
+            Self::Track(id) if !id.is_empty() => ("dynamic_page_track", id.as_str()),
+            _ => ("dynamic_page_track", fallback_track_id),
+        }
+    }
+}
+
 /// Podcast episode (streams as unencrypted MP3).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Episode {

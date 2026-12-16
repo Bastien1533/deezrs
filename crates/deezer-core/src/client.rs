@@ -1158,7 +1158,7 @@ impl DeezerClient {
         Ok(Vec::new())
     }
 
-    /// User's recently played tracks from Deezer (`user.getListeningHistory`, falling back to
+    /// User's recently played tracks from Deezer (`user.getSongsHistory`, falling back to
     /// `deezer.pageProfile` tab `"history"`).
     pub async fn listening_history(&self, limit: usize) -> Result<Vec<Track>> {
         let uid = self.user_id();
@@ -1167,7 +1167,7 @@ impl DeezerClient {
         }
         let nb = limit.clamp(1, 100);
         if let Ok(v) = self
-            .gw("user.getListeningHistory", &json!({ "nb": nb }))
+            .gw("user.getSongsHistory", &json!({ "nb": nb, "start": 0 }))
             .await
         {
             let tracks = parse_gw_track_list(&v);
@@ -1771,12 +1771,14 @@ impl DeezerClient {
         format: &MediaFormat,
         is_shuffle: bool,
         next_track_id: Option<&str>,
+        context: &crate::models::PlayContext,
     ) -> Result<()> {
         if !self.is_logged_in() || track_id.trim().is_empty() {
             return Ok(());
         }
         let now = crate::queue_sync::unix_now_secs();
         let stream_id = crate::queue_sync::new_uuid_v4();
+        let (ctx_type, ctx_id) = context.to_gw_ctxt(track_id);
         let mut body = json!({
             "params": {
                 "media": {
@@ -1793,8 +1795,8 @@ impl DeezerClient {
                 },
                 "lt": 1,
                 "ctxt": {
-                    "t": "dynamic_page_track",
-                    "id": track_id,
+                    "t": ctx_type,
+                    "id": ctx_id,
                     "c": "",
                 },
                 "payload": {},

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DeezerError, Result};
-use crate::models::{Album, ArtistInfo, Playlist, Track};
+use crate::models::{Album, ArtistInfo, Playlist, RecentlyPlayedItem, Track};
 
 /// Sync status for the read-only Cloud Library pull engine.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +41,7 @@ pub struct LibrarySnapshot {
     pub favorites: Vec<Track>,
     pub saved_albums: Vec<Album>,
     pub favorite_artists: Vec<ArtistInfo>,
-    pub listening_history: Vec<Track>,
+    pub recently_played: Vec<RecentlyPlayedItem>,
 }
 
 /// Result of comparing a previous [`LibrarySnapshot`] with a freshly pulled one.
@@ -120,12 +120,12 @@ pub fn diff_library(prev: &LibrarySnapshot, next: &LibrarySnapshot) -> LibraryDi
             .zip(next.favorite_artists.iter())
             .any(|(a, b)| a.id != b.id);
 
-    let history_changed = prev.listening_history.len() != next.listening_history.len()
+    let history_changed = prev.recently_played.len() != next.recently_played.len()
         || prev
-            .listening_history
+            .recently_played
             .iter()
-            .zip(next.listening_history.iter())
-            .any(|(a, b)| a.id != b.id);
+            .zip(next.recently_played.iter())
+            .any(|(a, b)| a.dedup_key() != b.dedup_key());
 
     LibraryDiff {
         playlists_changed,

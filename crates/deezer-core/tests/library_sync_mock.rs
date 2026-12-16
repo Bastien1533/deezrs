@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use deezer_core::{
-    Album, DeezerClient, DeezerEndpoints, DeezerError, LibrarySnapshot, Playlist, Track,
-    diff_library, validate_reorder_permutation,
+    Album, DeezerClient, DeezerEndpoints, DeezerError, HomeFeedItem, LibrarySnapshot, PlayContext,
+    Playlist, RecentlyPlayedItem, Track, diff_library, validate_reorder_permutation,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -30,6 +30,7 @@ struct MockLibState {
     album_fav_calls: Mutex<Vec<(String, String)>>,
     fail_gw_albums: Mutex<bool>,
     empty_gw_history: Mutex<bool>,
+    empty_dynamic_home: Mutex<bool>,
 }
 
 struct HttpReq {
@@ -117,6 +118,269 @@ async fn start_mock_lib_server(state: Arc<MockLibState>) -> String {
 }
 
 fn dispatch(st: &MockLibState, req: &HttpReq) -> (Option<&'static str>, Value) {
+    if req.target.starts_with("/auth") {
+        return (
+            None,
+            json!({
+                "jwt": "mock_pipe_jwt",
+                "refresh_token": "mock_ref",
+                "ttl": 300
+            }),
+        );
+    }
+
+    if req.target.starts_with("/pipe") {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        let op = body
+            .get("operationName")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if op == "HomeDynamicPage" {
+            if *st.empty_dynamic_home.lock().unwrap() {
+                return (None, json!({ "data": { "dynamicPage": null } }));
+            }
+            return (
+                None,
+                json!({
+                    "data": {
+                        "dynamicPage": {
+                            "uri": "home",
+                            "title": "Home",
+                            "sections": {
+                                "edges": [
+                                    {
+                                        "node": {
+                                            "__typename": "HorizontalGridSection",
+                                            "id": "sec-80s",
+                                            "title": "80s Pop",
+                                            "subtitle": null,
+                                            "content": {
+                                                "items": {
+                                                    "nodes": [{
+                                                        "item": {
+                                                            "__typename": "Playlist",
+                                                            "id": "301",
+                                                            "title": "80s Pop",
+                                                            "isFromFavoriteTracks": false,
+                                                            "estimatedTracksCount": 100,
+                                                            "fansCount": 94287,
+                                                            "owner": { "id": "1", "name": "Deezer" },
+                                                            "picture": { "id": "p301", "urls": ["https://cdn.example/80s.jpg"] }
+                                                        }
+                                                    }]
+                                                }
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "__typename": "HorizontalGridSection",
+                                            "id": "sec-mfy",
+                                            "title": "Made for you, every day",
+                                            "subtitle": null,
+                                            "content": {
+                                                "items": {
+                                                    "nodes": [{
+                                                        "item": {
+                                                            "__typename": "SmartTracklist",
+                                                            "id": "stl-nov",
+                                                            "title": "My top November",
+                                                            "subTitle": "Featuring Daft Punk",
+                                                            "cover": { "id": "s1", "urls": ["https://cdn.example/nov.jpg"] },
+                                                            "mosaicCover": { "id": "", "urls": [] }
+                                                        }
+                                                    }]
+                                                }
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }),
+            );
+        }
+        if op == "HomeFallbackFeed" {
+            return (
+                None,
+                json!({
+                    "data": {
+                        "me": {
+                            "madeForMe": {
+                                "edges": [{
+                                    "node": {
+                                        "__typename": "SmartTracklist",
+                                        "id": "stl-fb",
+                                        "title": "Electro Pop",
+                                        "subTitle": "Daily mix",
+                                        "cover": { "id": "sfb", "urls": ["https://cdn.example/epop.jpg"] },
+                                        "mosaicCover": { "id": "", "urls": [] }
+                                    }
+                                }]
+                            },
+                            "recommendations": {
+                                "artistPlaylists": { "edges": [] },
+                                "newReleases": {
+                                    "edges": [{
+                                        "node": {
+                                            "__typename": "Album",
+                                            "id": "5009",
+                                            "displayTitle": "The Night's Coming",
+                                            "contributorNames": ["Justice"],
+                                            "releaseDate": "2026-12-11",
+                                            "isExplicit": false,
+                                            "tracksCount": 8,
+                                            "cover": { "id": "a5009", "urls": ["https://cdn.example/j.jpg"] }
+                                        }
+                                    }]
+                                },
+                                "playlists": { "edges": [] },
+                                "artists": { "edges": [] }
+                            }
+                        }
+                    }
+                }),
+            );
+        }
+        if op == "SmartTracklistTracks" {
+            return (
+                None,
+                json!({
+                    "data": {
+                        "smartTracklist": {
+                            "id": "stl-nov",
+                            "rawTracks": [{ "id": "111" }, { "id": "222" }]
+                        }
+                    }
+                }),
+            );
+        }
+        if op == "RecommendedHotTracks" {
+            return (
+                None,
+                json!({
+                    "data": {
+                        "me": {
+                            "recommendations": {
+                                "hotTracks": [
+                                    {
+                                        "id": "901",
+                                        "title": "La lune",
+                                        "duration": 215,
+                                        "isExplicit": false,
+                                        "contributorNames": ["L'Impératrice"],
+                                        "album": {
+                                            "id": "601",
+                                            "displayTitle": "Odyssée",
+                                            "cover": { "id": "md5_lune", "urls": ["https://cdn.example/lune.jpg"] }
+                                        }
+                                    },
+                                    {
+                                        "id": "902",
+                                        "title": "Starlight",
+                                        "duration": 240,
+                                        "isExplicit": true,
+                                        "contributorNames": ["The Supermen Lovers"],
+                                        "album": {
+                                            "id": "602",
+                                            "displayTitle": "The Player",
+                                            "cover": { "id": "md5_star", "urls": ["https://cdn.example/star.jpg"] }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }),
+            );
+        }
+        if op == "RecentlyPlayed" {
+            return (
+                None,
+                json!({
+                    "data": {
+                        "me": {
+                            "recentlyPlayed": {
+                                "edges": [
+                                    {
+                                        "node": {
+                                            "__typename": "Album",
+                                            "id": "5001",
+                                            "displayTitle": "Matahari",
+                                            "contributorNames": ["L'Impératrice"],
+                                            "releaseDate": "2018-03-02",
+                                            "isExplicit": true,
+                                            "tracksCount": 14,
+                                            "cover": { "id": "albmd5", "urls": ["https://cdn.example/alb.jpg"] }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "__typename": "Playlist",
+                                            "id": "999000",
+                                            "title": "Favourite tracks",
+                                            "isFromFavoriteTracks": true,
+                                            "estimatedTracksCount": 228,
+                                            "owner": { "id": "777", "name": "Bastien" },
+                                            "picture": { "id": "", "urls": [] }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "__typename": "Playlist",
+                                            "id": "101",
+                                            "title": "Chill",
+                                            "isFromFavoriteTracks": false,
+                                            "estimatedTracksCount": 133,
+                                            "owner": { "id": "777", "name": "Bastien" },
+                                            "picture": { "id": "plmd5", "urls": ["https://cdn.example/pl.jpg"] }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "__typename": "Artist",
+                                            "id": "27",
+                                            "name": "Daft Punk",
+                                            "fansCount": 5000000,
+                                            "picture": { "id": "artmd5", "urls": ["https://cdn.example/art.jpg"] }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "__typename": "Podcast",
+                                            "id": "8800",
+                                            "displayTitle": "Tech Talk",
+                                            "description": "Weekly show",
+                                            "cover": { "id": "podmd5", "urls": ["https://cdn.example/pod.jpg"] }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "__typename": "Flow",
+                                            "id": "flow-1",
+                                            "title": "Flow",
+                                            "subTitle": "Your endless mix",
+                                            "cover": { "id": "flmd5", "urls": ["https://cdn.example/flow.jpg"] }
+                                        }
+                                    },
+                                    {
+                                        "node": {
+                                            "__typename": "FlowConfig",
+                                            "id": "flow-chill",
+                                            "title": "Flow Chill"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }),
+            );
+        }
+        return (None, json!({ "data": {} }));
+    }
+
     if req.target.starts_with("/user/") && req.target.contains("/albums") {
         return (
             None,
@@ -262,7 +526,7 @@ fn dispatch(st: &MockLibState, req: &HttpReq) -> (Option<&'static str>, Value) {
                 _ => (None, json!({ "error": [], "results": {} })),
             }
         }
-        "user.getListeningHistory" => {
+        "user.getSongsHistory" => {
             if *st.empty_gw_history.lock().unwrap() {
                 (None, json!({ "error": [], "results": { "data": [] } }))
             } else {
@@ -360,6 +624,26 @@ fn dispatch(st: &MockLibState, req: &HttpReq) -> (Option<&'static str>, Value) {
                 .collect();
             *st.last_update_order_songs.lock().unwrap() = songs;
             (None, json!({ "error": [], "results": true }))
+        }
+        "song.getListData" => {
+            let ids = body
+                .get("sng_ids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let rows: Vec<Value> = ids
+                .into_iter()
+                .map(|id| {
+                    json!({
+                        "SNG_ID": id,
+                        "SNG_TITLE": format!("Smart Track {id}"),
+                        "ART_ID": "27",
+                        "ART_NAME": "Daft Punk",
+                        "DURATION": "210"
+                    })
+                })
+                .collect();
+            (None, json!({ "error": [], "results": { "data": rows } }))
         }
         "playlist.delete" | "playlist.update" => {
             panic!("protected playlist write must not reach GW server for Loved tracks!");
@@ -543,7 +827,7 @@ fn permutation_validator_and_library_diff_behave_deterministically() {
             ..Default::default()
         }],
         favorite_artists: vec![],
-        listening_history: vec![],
+        recently_played: vec![],
     };
 
     assert!(!diff_library(&snap_a, &snap_a).any_changed());
@@ -556,4 +840,95 @@ fn permutation_validator_and_library_diff_behave_deterministically() {
     assert_eq!(diff.changed_playlist_ids, vec!["101".to_string()]);
     assert!(!diff.favorites_changed);
     assert!(!diff.saved_albums_changed);
+}
+
+#[tokio::test]
+async fn pipe_recently_played_parses_albums_playlists_artists_podcasts_and_flow() {
+    let st = Arc::new(MockLibState::default());
+    let base = start_mock_lib_server(Arc::clone(&st)).await;
+    let client = Arc::new(client_for(&base));
+    client.login().await.expect("login");
+
+    let pipe = client.pipe_queue_backend();
+    let items = pipe.fetch_recently_played(20).await.expect("recently played");
+    assert_eq!(items.len(), 7);
+
+    assert!(matches!(
+        &items[0],
+        RecentlyPlayedItem::Album { album, explicit: true }
+            if album.id == "5001" && album.name == "Matahari" && album.artists[0].name == "L'Impératrice"
+    ));
+    assert!(matches!(
+        &items[1],
+        RecentlyPlayedItem::Playlist(p) if p.id == "999000" && p.is_loved_track && p.track_count == 228
+    ));
+    assert!(matches!(
+        &items[2],
+        RecentlyPlayedItem::Playlist(p) if p.id == "101" && !p.is_loved_track && p.name == "Chill"
+    ));
+    assert!(matches!(
+        &items[3],
+        RecentlyPlayedItem::Artist(a) if a.id == "27" && a.name == "Daft Punk"
+    ));
+    assert!(matches!(
+        &items[4],
+        RecentlyPlayedItem::Podcast(p) if p.id == "8800" && p.name == "Tech Talk"
+    ));
+    assert!(matches!(
+        &items[5],
+        RecentlyPlayedItem::Flow { id, title, .. } if id == "flow-1" && title == "Flow"
+    ));
+    assert!(matches!(
+        &items[6],
+        RecentlyPlayedItem::Flow { id, title, .. } if id == "flow-chill" && title == "Flow Chill"
+    ));
+
+    // Verify PlayContext maps to official Deezer log.listen ctxt types
+    assert_eq!(PlayContext::Album("5001".into()).to_gw_ctxt("1"), ("album_page", "5001"));
+    assert_eq!(PlayContext::Playlist("101".into()).to_gw_ctxt("1"), ("playlist_page", "101"));
+    assert_eq!(PlayContext::Favorites("777".into()).to_gw_ctxt("1"), ("loved", "777"));
+    assert_eq!(PlayContext::Artist("27".into()).to_gw_ctxt("1"), ("artist_top", "27"));
+    assert_eq!(PlayContext::Podcast("8800".into()).to_gw_ctxt("1"), ("show_page", "8800"));
+    assert_eq!(PlayContext::Flow("0".into()).to_gw_ctxt("1"), ("flow", "0"));
+
+    let hot = pipe
+        .fetch_recommended_hot_tracks()
+        .await
+        .expect("hot tracks");
+    assert_eq!(hot.len(), 2);
+    assert_eq!(hot[0].id, "901");
+    assert_eq!(hot[0].name, "La lune");
+    assert_eq!(hot[0].artist_line(), "L'Impératrice");
+    assert_eq!(hot[0].duration_ms, 215_000);
+    assert!(hot[1].explicit);
+
+    // Primary dynamicPage(uri: "home") feed
+    let dyn_sections = pipe.fetch_home_feed().await.expect("dynamic home feed");
+    assert_eq!(dyn_sections.len(), 2);
+    assert_eq!(dyn_sections[0].title, "80s Pop");
+    assert!(matches!(
+        &dyn_sections[0].items[0],
+        HomeFeedItem::Playlist { playlist, fans_count: 94287, .. } if playlist.id == "301"
+    ));
+    assert_eq!(dyn_sections[1].title, "Made for you, every day");
+    assert!(matches!(
+        &dyn_sections[1].items[0],
+        HomeFeedItem::SmartTracklist { id, title, .. } if id == "stl-nov" && title == "My top November"
+    ));
+
+    // Fallback to madeForMe + recommendations when dynamicPage is empty
+    *st.empty_dynamic_home.lock().unwrap() = true;
+    let fb_sections = pipe.fetch_home_feed().await.expect("fallback home feed");
+    assert_eq!(fb_sections.len(), 2);
+    assert_eq!(fb_sections[0].title, "Made for you, every day");
+    assert_eq!(fb_sections[1].title, "New releases for you");
+
+    // SmartTracklist hydration
+    let stl_tracks = pipe
+        .fetch_smart_tracklist_tracks("stl-nov")
+        .await
+        .expect("smart tracklist tracks");
+    assert_eq!(stl_tracks.len(), 2);
+    assert_eq!(stl_tracks[0].id, "111");
+    assert_eq!(stl_tracks[1].id, "222");
 }

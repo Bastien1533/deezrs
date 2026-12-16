@@ -224,7 +224,7 @@ impl Render for RootView {
         }
 
         let (
-            theme_mode,
+            theme_preset,
             route,
             can_back,
             can_fwd,
@@ -244,7 +244,7 @@ impl Render for RootView {
             let s = self.store.read(cx);
             let active_dl = s.model.downloads.iter().filter(|d| !d.finished).count();
             (
-                s.model.theme_mode(),
+                s.model.theme_preset(),
                 s.model.nav.current().clone(),
                 s.model.nav.can_back(),
                 s.model.nav.can_forward(),
@@ -263,7 +263,7 @@ impl Render for RootView {
             )
         };
 
-        let theme = ThemeTokens::for_mode(theme_mode);
+        let theme = ThemeTokens::for_preset(theme_preset);
         let active_input = self.active_input;
         let store = self.store.clone();
         let content_width = (width_px - bp.sidebar_width_px(sidebar_collapsed)).max(280.0);

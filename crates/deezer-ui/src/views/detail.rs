@@ -11,7 +11,7 @@ use std::sync::Arc;
 use deezer_core::models::{Track, upgrade_artwork_url};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px, rgb, uniform_list,
+    SharedString, Styled, div, px, uniform_list,
 };
 
 use crate::artwork::select_cover_tier;
@@ -425,7 +425,7 @@ pub fn render_favorites_detail(
                         .child(
                             Icon::filled(FilledIcon::Heart)
                                 .with_size(px(64.0))
-                                .color(rgb(0xE9D5FF)),
+                                .color(theme.hero_heart_tint),
                         ),
                 )
                 .child(

@@ -34,7 +34,7 @@ use tokio::sync::{mpsc, watch};
 use crate::artwork::ArtworkCache;
 use crate::layout::SafeAreaInsets;
 use crate::platform::{PlatformCapabilities, UiSettings};
-use crate::theme::{ThemeMode, format_speed_bps, quality_badge_label};
+use crate::theme::{ThemeMode, ThemePreset, format_speed_bps, quality_badge_label};
 
 /// Top-level route inside the Deezer UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -567,11 +567,16 @@ impl AppModel {
     }
 
     pub fn theme_mode(&self) -> ThemeMode {
-        if self.settings.dark_mode {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        }
+        self.settings.theme_preset.mode()
+    }
+
+    pub fn theme_preset(&self) -> ThemePreset {
+        self.settings.theme_preset
+    }
+
+    pub fn set_theme_preset(&mut self, preset: ThemePreset) {
+        self.settings.theme_preset = preset;
+        self.settings.dark_mode = preset.is_dark();
     }
 
     pub fn set_volume(&mut self, v: f32) {

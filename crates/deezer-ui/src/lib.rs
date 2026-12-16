@@ -22,6 +22,6 @@ pub use state::{
     NavHistory, NowPlayingTab, OverlayState, PlaybackClock, Route, SearchTab, SortDir,
     TrackListScope, TrackSort, TrackSortKey, apply_track_sort_and_filter,
 };
-pub use theme::{ThemeMode, ThemeTokens, format_added_date};
+pub use theme::{ThemeMode, ThemePreset, ThemeTokens, format_added_date};
 pub use views::RootView;
 pub use views::player_bar::{PlayerBarLayout, slider_fraction};

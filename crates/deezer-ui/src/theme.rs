@@ -18,10 +18,76 @@ pub enum ThemeMode {
     Light,
 }
 
+/// Complete theme preset combining palette (`Official` vs `Rust`) and brightness (`Dark` vs `Light`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePreset {
+    #[default]
+    OfficialDark,
+    OfficialLight,
+    RustDark,
+    RustLight,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 4] = [
+        Self::OfficialDark,
+        Self::OfficialLight,
+        Self::RustDark,
+        Self::RustLight,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OfficialDark => "Official Dark",
+            Self::OfficialLight => "Official Light",
+            Self::RustDark => "Rust Dark",
+            Self::RustLight => "Rust Light",
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OfficialDark => "official_dark",
+            Self::OfficialLight => "official_light",
+            Self::RustDark => "rust_dark",
+            Self::RustLight => "rust_light",
+        }
+    }
+
+    pub fn from_str_or_legacy(raw: Option<&str>, dark_mode: bool) -> Self {
+        match raw.map(str::trim) {
+            Some("official_dark") => Self::OfficialDark,
+            Some("official_light") => Self::OfficialLight,
+            Some("rust_dark") => Self::RustDark,
+            Some("rust_light") => Self::RustLight,
+            _ => {
+                if dark_mode {
+                    Self::OfficialDark
+                } else {
+                    Self::OfficialLight
+                }
+            }
+        }
+    }
+
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::OfficialDark | Self::RustDark)
+    }
+
+    pub const fn mode(self) -> ThemeMode {
+        if self.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        }
+    }
+}
+
 /// Complete design-system color palette.
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {
     pub mode: ThemeMode,
+    pub preset: ThemePreset,
     /// Main scrollable canvas (`#000000` in dark mode).
     pub bg_canvas: Rgba,
     /// Persistent sidebar & bottom player chrome (`#121216` in dark mode).
@@ -36,10 +102,12 @@ pub struct ThemeTokens {
     pub border_subtle: Rgba,
     /// Strong borders & secondary controls (`#2F2F3A`).
     pub border_strong: Rgba,
-    /// Official Deezer lavender-periwinkle primary play/active accent (`#9BA8FF`).
+    /// Primary play/active accent (`#9BA8FF` Official, `#F97316`/`#C2410C` Rust).
     pub accent: Rgba,
-    /// Deezer Flow / Favourite tracks violet-purple accent (`#A238FF`).
+    /// Flow / Favourite tracks hero accent (`#A238FF` Official, `#CE422B` Rust).
     pub accent_violet: Rgba,
+    /// Soft tint for the Favourite Tracks hero heart icon.
+    pub hero_heart_tint: Rgba,
     /// Subtle tinted accent background.
     pub accent_soft: Rgba,
     /// Primary ink (`#FFFFFF` in dark mode).
@@ -48,7 +116,7 @@ pub struct ThemeTokens {
     pub text_secondary: Rgba,
     /// Muted ink for timestamps and column headers (`#6E6E78`).
     pub text_muted: Rgba,
-    /// Contrasting text on lavender accent buttons (`#0D0D12`).
+    /// Contrasting text on primary accent buttons.
     pub text_on_accent: Rgba,
     pub danger: Rgba,
     pub success: Rgba,
@@ -63,6 +131,7 @@ impl ThemeTokens {
     pub fn dark() -> Self {
         Self {
             mode: ThemeMode::Dark,
+            preset: ThemePreset::OfficialDark,
             bg_canvas: rgb(0x000000),
             bg_chrome: rgb(0x121216),
             bg_surface: rgb(0x1B1B20),
@@ -72,6 +141,7 @@ impl ThemeTokens {
             border_strong: rgb(0x262630),
             accent: rgb(0x9BA8FF),
             accent_violet: rgb(0xA238FF),
+            hero_heart_tint: rgb(0xE9D5FF),
             accent_soft: rgb(0x22243A),
             text_primary: rgb(0xFFFFFF),
             text_secondary: rgb(0xA1A1AA),
@@ -88,6 +158,7 @@ impl ThemeTokens {
     pub fn light() -> Self {
         Self {
             mode: ThemeMode::Light,
+            preset: ThemePreset::OfficialLight,
             bg_canvas: rgb(0xFAFAFC),
             bg_chrome: rgb(0xF2F2F6),
             bg_surface: rgb(0xFFFFFF),
@@ -97,6 +168,7 @@ impl ThemeTokens {
             border_strong: rgb(0xD0D0DB),
             accent: rgb(0x6D5BFF),
             accent_violet: rgb(0xA238FF),
+            hero_heart_tint: rgb(0xE9D5FF),
             accent_soft: rgb(0xEAE8FF),
             text_primary: rgb(0x111118),
             text_secondary: rgb(0x52525E),
@@ -110,10 +182,44 @@ impl ThemeTokens {
         }
     }
 
+    /// Official Dark palette with purple/lavender accents replaced by Rust orange.
+    pub fn rust_dark() -> Self {
+        Self {
+            preset: ThemePreset::RustDark,
+            accent: rgb(0xF97316),
+            accent_violet: rgb(0xCE422B),
+            hero_heart_tint: rgb(0xFFEDD5),
+            accent_soft: rgb(0x331B10),
+            ..Self::dark()
+        }
+    }
+
+    /// Official Light palette with purple/lavender accents replaced by Rust orange.
+    pub fn rust_light() -> Self {
+        Self {
+            preset: ThemePreset::RustLight,
+            bg_active: rgb(0xFCE8DE),
+            accent: rgb(0xC2410C),
+            accent_violet: rgb(0xCE422B),
+            hero_heart_tint: rgb(0xFFEDD5),
+            accent_soft: rgb(0xFFEDD5),
+            ..Self::light()
+        }
+    }
+
     pub fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Dark => Self::dark(),
             ThemeMode::Light => Self::light(),
+        }
+    }
+
+    pub fn for_preset(preset: ThemePreset) -> Self {
+        match preset {
+            ThemePreset::OfficialDark => Self::dark(),
+            ThemePreset::OfficialLight => Self::light(),
+            ThemePreset::RustDark => Self::rust_dark(),
+            ThemePreset::RustLight => Self::rust_light(),
         }
     }
 }

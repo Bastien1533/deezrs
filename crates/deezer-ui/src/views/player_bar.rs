@@ -106,7 +106,7 @@ impl Render for PlayerBarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width_px = f32::from(window.viewport_size().width).max(320.0);
         let bp = Breakpoint::from_width(width_px);
-        let theme = ThemeTokens::for_mode(self.store.read(cx).model.theme_mode());
+        let theme = ThemeTokens::for_preset(self.store.read(cx).model.theme_preset());
         render_player_bar(
             bp,
             width_px,

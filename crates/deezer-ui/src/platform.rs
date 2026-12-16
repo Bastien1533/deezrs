@@ -11,6 +11,8 @@ use deezer_audio::dsp::{EQ_BANDS, EqPreset};
 use deezer_core::models::{AudioQuality, DownloadQuality};
 use deezer_core::queue::RepeatMode;
 
+use crate::theme::ThemePreset;
+
 /// Persisted user preferences exposed in `SettingsView` and `DownloadsView`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiSettings {
@@ -37,6 +39,7 @@ pub struct UiSettings {
     pub repeat_mode: RepeatMode,
     pub shuffle: bool,
     pub dark_mode: bool,
+    pub theme_preset: ThemePreset,
     pub reduced_motion: bool,
     pub output_device: Option<String>,
     pub connect_host_enabled: bool,
@@ -71,6 +74,7 @@ impl Default for UiSettings {
             repeat_mode: RepeatMode::Off,
             shuffle: false,
             dark_mode: true,
+            theme_preset: ThemePreset::OfficialDark,
             reduced_motion: false,
             output_device: None,
             connect_host_enabled: false,

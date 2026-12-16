@@ -772,3 +772,57 @@ fn bundled_fonts_have_valid_sfnt_headers_and_tokens() {
     assert_eq!(light.font_body, FONT_BODY);
     assert_eq!(light.font_display, FONT_DISPLAY);
 }
+
+#[test]
+fn theme_presets_support_official_and_rust_light_dark() {
+    use deezer_ui::{AppModel, Route, ThemeMode, ThemePreset, ThemeTokens, UiSettings};
+
+    assert_eq!(ThemePreset::ALL.len(), 4);
+    assert_eq!(ThemePreset::default(), ThemePreset::OfficialDark);
+
+    let off_dark = ThemeTokens::for_preset(ThemePreset::OfficialDark);
+    let rust_dark = ThemeTokens::for_preset(ThemePreset::RustDark);
+    assert_eq!(rust_dark.mode, ThemeMode::Dark);
+    assert_eq!(rust_dark.bg_canvas, off_dark.bg_canvas);
+    assert_eq!(rust_dark.bg_chrome, off_dark.bg_chrome);
+    assert_eq!(rust_dark.bg_surface, off_dark.bg_surface);
+    assert_eq!(rust_dark.text_primary, off_dark.text_primary);
+    assert_ne!(rust_dark.accent, off_dark.accent);
+    assert_ne!(rust_dark.accent_violet, off_dark.accent_violet);
+    // Rust accent has higher red channel than blue (orange, not purple/lavender).
+    assert!(rust_dark.accent.r > rust_dark.accent.b);
+    assert!(rust_dark.accent_violet.r > rust_dark.accent_violet.b);
+
+    let off_light = ThemeTokens::for_preset(ThemePreset::OfficialLight);
+    let rust_light = ThemeTokens::for_preset(ThemePreset::RustLight);
+    assert_eq!(rust_light.mode, ThemeMode::Light);
+    assert_eq!(rust_light.bg_canvas, off_light.bg_canvas);
+    assert_eq!(rust_light.bg_chrome, off_light.bg_chrome);
+    assert_eq!(rust_light.bg_surface, off_light.bg_surface);
+    assert_eq!(rust_light.text_primary, off_light.text_primary);
+    assert_ne!(rust_light.accent, off_light.accent);
+    assert_ne!(rust_light.accent_violet, off_light.accent_violet);
+    assert!(rust_light.accent.r > rust_light.accent.b);
+
+    // Legacy dark_mode fallback + round-trip string parsing.
+    assert_eq!(
+        ThemePreset::from_str_or_legacy(None, true),
+        ThemePreset::OfficialDark
+    );
+    assert_eq!(
+        ThemePreset::from_str_or_legacy(None, false),
+        ThemePreset::OfficialLight
+    );
+    for preset in ThemePreset::ALL {
+        assert_eq!(
+            ThemePreset::from_str_or_legacy(Some(preset.as_str()), !preset.is_dark()),
+            preset
+        );
+    }
+
+    let mut model = AppModel::new(UiSettings::default(), Route::Home);
+    model.set_theme_preset(ThemePreset::RustLight);
+    assert_eq!(model.theme_preset(), ThemePreset::RustLight);
+    assert_eq!(model.theme_mode(), ThemeMode::Light);
+    assert!(!model.settings.dark_mode);
+}

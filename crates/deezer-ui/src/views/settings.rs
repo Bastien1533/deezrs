@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::state::{AppStore, NowPlayingTab, Route};
-use crate::theme::ThemeTokens;
+use crate::theme::{ThemePreset, ThemeTokens};
 use crate::views::RootView;
 use crate::views::components::pill_button;
 use crate::views::shell::ActiveInput;
@@ -430,33 +430,32 @@ pub fn render_settings(
                 .into_any_element(),
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(13.0))
                         .text_color(theme.text_secondary)
                         .child("Theme:"),
                 )
-                .child(
+                .children(ThemePreset::ALL.into_iter().map(|preset| {
+                    let active = settings.theme_preset == preset;
+                    let s_theme = store_theme.clone();
                     pill_button(
-                        "set-theme-toggle",
-                        if settings.dark_mode {
-                            "Official Dark Mode"
-                        } else {
-                            "Light Mode"
-                        },
-                        settings.dark_mode,
+                        SharedString::from(format!("set-theme-{}", preset.as_str())),
+                        preset.label(),
+                        active,
                         theme,
                     )
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        store_theme.update(cx, |s, cx| {
-                            s.model.settings.dark_mode = !s.model.settings.dark_mode;
+                        s_theme.update(cx, |s, cx| {
+                            s.model.set_theme_preset(preset);
                             s.persist_settings();
                             cx.notify();
                         });
-                    }),
-                )
+                    })
+                }))
                 .child(
                     pill_button(
                         "set-reduced-motion",

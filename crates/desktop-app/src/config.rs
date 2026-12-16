@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use deezer_audio::dsp::{EQ_BANDS, EqPreset};
 use deezer_core::models::{AudioQuality, DownloadQuality};
 use deezer_core::queue::RepeatMode;
-use deezer_ui::{PlatformCapabilities, UiSettings};
+use deezer_ui::{PlatformCapabilities, ThemePreset, UiSettings};
 use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,7 @@ pub struct DesktopConfig {
     pub repeat_mode: RepeatMode,
     pub shuffle: bool,
     pub dark_mode: bool,
+    pub theme_preset: Option<String>,
     pub reduced_motion: bool,
     pub output_device: Option<String>,
     pub connect_host_enabled: bool,
@@ -74,6 +75,7 @@ impl Default for DesktopConfig {
             repeat_mode: ui.repeat_mode,
             shuffle: ui.shuffle,
             dark_mode: ui.dark_mode,
+            theme_preset: Some(ui.theme_preset.as_str().to_string()),
             reduced_motion: ui.reduced_motion,
             output_device: ui.output_device,
             connect_host_enabled: ui.connect_host_enabled,
@@ -98,6 +100,8 @@ impl DesktopConfig {
         } else {
             self.download_dir.clone()
         };
+        let theme_preset =
+            ThemePreset::from_str_or_legacy(self.theme_preset.as_deref(), self.dark_mode);
         UiSettings {
             arl: self.arl.clone(),
             profile_id: self.profile_id.clone(),
@@ -121,7 +125,8 @@ impl DesktopConfig {
             eq_preamp_db: self.eq_preamp_db,
             repeat_mode: self.repeat_mode,
             shuffle: self.shuffle,
-            dark_mode: self.dark_mode,
+            dark_mode: theme_preset.is_dark(),
+            theme_preset,
             reduced_motion: self.reduced_motion,
             output_device: self.output_device.clone(),
             connect_host_enabled: self.connect_host_enabled,
@@ -154,7 +159,8 @@ impl DesktopConfig {
         self.eq_preamp_db = ui.eq_preamp_db;
         self.repeat_mode = ui.repeat_mode;
         self.shuffle = ui.shuffle;
-        self.dark_mode = ui.dark_mode;
+        self.dark_mode = ui.theme_preset.is_dark();
+        self.theme_preset = Some(ui.theme_preset.as_str().to_string());
         self.reduced_motion = ui.reduced_motion;
         self.output_device = ui.output_device.clone();
         self.connect_host_enabled = ui.connect_host_enabled;

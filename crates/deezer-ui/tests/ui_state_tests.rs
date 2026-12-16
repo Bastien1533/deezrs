@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use deezer_audio::player::{AudioEvent, PlaybackState};
 use deezer_core::downloader::DownloadEvent;
 use deezer_core::error::DeezerError;
-use deezer_core::models::{AudioQuality, DownloadQuality, MediaFormat, Track};
+use deezer_core::models::{ArtistInfo, AudioQuality, DownloadQuality, MediaFormat, Track};
 use deezer_core::queue::RepeatMode;
 use deezer_ui::{
     AppModel, AuthErrorKind, Breakpoint, DownloadRow, NavHistory, Route, SafeAreaInsets,
@@ -347,4 +347,88 @@ fn lru_artwork_budget_evicts_least_recently_used_and_respects_caps() {
     assert_eq!(evicted2, vec!["img1"]);
     assert_eq!(lru.len(), 3);
     assert!(lru.total_bytes() <= 100);
+}
+
+#[test]
+fn app_model_favorite_artists_sets_ids_and_list() {
+    let mut model = AppModel::new(UiSettings::default(), Route::Artists);
+    assert!(model.saved_artists.is_empty());
+    assert!(model.favorite_artist_ids.is_empty());
+
+    model.set_favorite_artists(vec![
+        ArtistInfo {
+            id: "a1".into(),
+            name: "Daft Punk".into(),
+            artwork_url: "https://example.com/1.jpg".into(),
+            nb_fans: 1000,
+        },
+        ArtistInfo {
+            id: "a2".into(),
+            name: "Justice".into(),
+            artwork_url: "https://example.com/2.jpg".into(),
+            nb_fans: 500,
+        },
+    ]);
+
+    assert_eq!(model.saved_artists.len(), 2);
+    assert!(model.favorite_artist_ids.contains("a1"));
+    assert!(model.favorite_artist_ids.contains("a2"));
+    assert!(!model.favorite_artist_ids.contains("a3"));
+}
+
+#[test]
+fn player_bar_slider_fraction_maps_pointer_coordinates_and_clamps() {
+    use deezer_ui::slider_fraction;
+
+    assert_eq!(slider_fraction(100.0, 100.0, 400.0), 0.0);
+    assert!((slider_fraction(200.0, 100.0, 400.0) - 0.25).abs() < 1e-6);
+    assert!((slider_fraction(300.0, 100.0, 400.0) - 0.5).abs() < 1e-6);
+    assert_eq!(slider_fraction(500.0, 100.0, 400.0), 1.0);
+    assert_eq!(slider_fraction(20.0, 100.0, 400.0), 0.0);
+    assert_eq!(slider_fraction(600.0, 100.0, 400.0), 1.0);
+
+    // Invalid bounds safely yield 0.0.
+    assert_eq!(slider_fraction(200.0, 100.0, 0.0), 0.0);
+    assert_eq!(slider_fraction(200.0, 100.0, -50.0), 0.0);
+    assert_eq!(slider_fraction(f32::NAN, 100.0, 400.0), 0.0);
+}
+
+#[test]
+fn player_bar_layout_fits_across_medium_and_expanded_widths() {
+    use deezer_ui::PlayerBarLayout;
+
+    let w720 = PlayerBarLayout::for_width(720.0);
+    assert!(w720.compact_transport);
+    assert!(!w720.show_volume_slider);
+    assert!(!w720.show_quality_badge);
+    assert!(!w720.show_lyrics_btn);
+    assert!(!w720.show_source_badge);
+    assert!(w720.right_col_w.is_none());
+
+    let w820 = PlayerBarLayout::for_width(820.0);
+    assert!(w820.show_volume_slider);
+    assert!(w820.compact_transport);
+
+    let w900 = PlayerBarLayout::for_width(900.0);
+    assert!(w900.show_quality_badge);
+    assert!(!w900.compact_transport);
+
+    let w960 = PlayerBarLayout::for_width(960.0);
+    assert!(w960.show_lyrics_btn);
+    assert_eq!(w960.cover_size, 48.0);
+    assert!(!w960.show_source_badge);
+
+    for width in [720.0_f32, 820.0, 900.0, 960.0, 1080.0, 1440.0] {
+        let l = PlayerBarLayout::for_width(width);
+        let right_reserve = l.right_col_w.unwrap_or(180.0);
+        let center_available = width - (l.padding_x * 2.0) - (l.col_gap * 2.0) - l.left_col_w - right_reserve;
+        assert!(
+            center_available >= 240.0,
+            "width {width} left only {center_available}px for center column"
+        );
+    }
+
+    let w1080 = PlayerBarLayout::for_width(1080.0);
+    assert!(w1080.show_source_badge);
+    assert!(w1080.right_col_w.is_some());
 }

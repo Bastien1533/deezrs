@@ -34,6 +34,7 @@ pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 OpenDeezer/0.1";
 const ALBUM_PAGE_SIZE: usize = 100;
 const GW_PAGE_SIZE: usize = 200;
 const PLAYLIST_PAGE_SIZE: usize = 100;
+const FAVORITE_ARTISTS_PAGE_SIZE: usize = 500;
 const MAX_TRACKS: usize = 5000;
 const MAX_REPLACEMENT_HOPS: usize = 3;
 
@@ -907,6 +908,118 @@ impl DeezerClient {
         Ok(out)
     }
 
+    /// User's favorited artists (`deezer.pageProfile` tab `"artists"`, falling back to `/user/{id}/artists`).
+    pub async fn favorite_artists(&self) -> Result<Vec<ArtistInfo>> {
+        let uid = self.user_id();
+        if uid.is_empty() {
+            return Err(DeezerError::NotLoggedIn);
+        }
+
+        let mut gw_out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut index = 0usize;
+        let mut gw_err: Option<DeezerError> = None;
+
+        while index < MAX_TRACKS {
+            match self
+                .gw(
+                    "deezer.pageProfile",
+                    &json!({
+                        "user_id": uid,
+                        "tab": "artists",
+                        "nb": FAVORITE_ARTISTS_PAGE_SIZE,
+                        "index": index,
+                    }),
+                )
+                .await
+            {
+                Ok(v) => {
+                    let data = v
+                        .get("results")
+                        .and_then(|r| r.get("TAB"))
+                        .and_then(|t| t.get("artists"))
+                        .and_then(|a| a.get("data"))
+                        .and_then(Value::as_array);
+                    let Some(arr) = data else {
+                        break;
+                    };
+                    let count = arr.len();
+                    let mut added_this_page = 0usize;
+                    for a in arr {
+                        let id = value_to_string(a.get("ART_ID"));
+                        if id.is_empty() || !seen.insert(id.clone()) {
+                            continue;
+                        }
+                        let pic = value_to_string(a.get("ART_PICTURE"));
+                        gw_out.push(ArtistInfo {
+                            id,
+                            name: value_to_string(a.get("ART_NAME")),
+                            artwork_url: picture_url_from_md5("artist", &pic, 250),
+                            nb_fans: value_to_u64(a.get("NB_FAN")),
+                        });
+                        added_this_page += 1;
+                    }
+                    if count < FAVORITE_ARTISTS_PAGE_SIZE || added_this_page == 0 {
+                        break;
+                    }
+                    index += FAVORITE_ARTISTS_PAGE_SIZE;
+                }
+                Err(e) => {
+                    gw_err = Some(e);
+                    break;
+                }
+            }
+        }
+
+        if gw_err.is_none() && !gw_out.is_empty() {
+            return Ok(gw_out);
+        }
+
+        // Fallback to public REST `/user/{uid}/artists` if GW failed or returned empty.
+        let mut rest_out = Vec::new();
+        let mut rest_seen = HashSet::new();
+        let mut rest_index = 0usize;
+        const REST_PAGE_SIZE: usize = 200;
+        while rest_index < MAX_TRACKS {
+            match self
+                .rest_get(&format!(
+                    "/user/{uid}/artists?limit={REST_PAGE_SIZE}&index={rest_index}"
+                ))
+                .await
+            {
+                Ok(v) => {
+                    let page = parse_rest_artist_list(v.get("data"));
+                    let page_len = page.len();
+                    let mut added_this_page = 0usize;
+                    for a in page {
+                        if !a.id.is_empty() && rest_seen.insert(a.id.clone()) {
+                            rest_out.push(a);
+                            added_this_page += 1;
+                        }
+                    }
+                    let has_next = v
+                        .get("next")
+                        .and_then(Value::as_str)
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false);
+                    if page_len < REST_PAGE_SIZE || !has_next || added_this_page == 0 {
+                        break;
+                    }
+                    rest_index += REST_PAGE_SIZE;
+                }
+                Err(_) => break,
+            }
+        }
+
+        if !rest_out.is_empty() {
+            return Ok(rest_out);
+        }
+        if let Some(err) = gw_err {
+            return Err(err);
+        }
+        Ok(Vec::new())
+    }
+
     /// Playlist tracks (browse-tolerant: returns partial list if a later page errors).
     pub async fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Track>> {
         self.gw_track_all("playlist.getSongs", "playlist_id", playlist_id, false)
@@ -1152,6 +1265,18 @@ impl DeezerClient {
 
     pub async fn remove_favorite_track(&self, track_id: &str) -> Result<()> {
         self.gw("favorite_song.remove", &json!({ "SNG_ID": track_id }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn add_favorite_artist(&self, artist_id: &str) -> Result<()> {
+        self.gw("artist.addFavorite", &json!({ "ART_ID": artist_id }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn remove_favorite_artist(&self, artist_id: &str) -> Result<()> {
+        self.gw("artist.deleteFavorite", &json!({ "ART_ID": artist_id }))
             .await?;
         Ok(())
     }

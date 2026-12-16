@@ -5,13 +5,17 @@
 //! scrubbable track progress bar, Volume slider + Mute + Output device + 10-Band EQ +
 //! Sleep Timer, Quality badge (`MP3 320` / `FLAC` / `HiFi 24`), and full-screen Queue toggle.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use deezer_audio::dsp::{EQ_FREQS, EqPreset};
 use deezer_audio::player::PlaybackState;
 use deezer_core::queue::RepeatMode;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    AnyElement, Bounds, Context, Entity, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    px, relative,
 };
 
 use crate::layout::Breakpoint;
@@ -20,18 +24,80 @@ use crate::theme::{ThemeTokens, format_duration_ms, quality_badge, quality_badge
 use crate::views::RootView;
 use crate::views::components::{accent_play_circle, cover_box, icon_button, pill_button};
 
+/// Map a window pointer X coordinate onto `[0.0, 1.0]` for a slider's painted horizontal bounds.
+pub fn slider_fraction(click_x: f32, bar_left: f32, bar_width: f32) -> f32 {
+    if !click_x.is_finite() || !bar_left.is_finite() || !bar_width.is_finite() || bar_width <= 0.0
+    {
+        return 0.0;
+    }
+    ((click_x - bar_left) / bar_width).clamp(0.0, 1.0)
+}
+
+/// Responsive layout parameters for the desktop / medium bottom PlayerBar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerBarLayout {
+    pub padding_x: f32,
+    pub col_gap: f32,
+    pub cover_size: f32,
+    pub left_col_w: f32,
+    pub right_col_w: Option<f32>,
+    pub show_lyrics_btn: bool,
+    pub show_source_badge: bool,
+    pub show_quality_badge: bool,
+    pub show_volume_slider: bool,
+    pub volume_slider_w: f32,
+    pub compact_transport: bool,
+}
+
+impl PlayerBarLayout {
+    pub fn for_width(viewport_width: f32) -> Self {
+        let w = if viewport_width.is_finite() {
+            viewport_width.max(320.0)
+        } else {
+            1080.0
+        };
+        let is_expanded = w >= 1080.0;
+        let left_col_w = if is_expanded {
+            (w * 0.23).clamp(220.0, 300.0)
+        } else {
+            (w * 0.24).clamp(150.0, 220.0)
+        };
+        Self {
+            padding_x: if is_expanded { 16.0 } else { 12.0 },
+            col_gap: if is_expanded { 16.0 } else { 10.0 },
+            cover_size: if w < 960.0 { 42.0 } else { 48.0 },
+            left_col_w,
+            right_col_w: is_expanded.then(|| left_col_w.max(250.0)),
+            show_lyrics_btn: w >= 940.0,
+            show_source_badge: w >= 1040.0,
+            show_quality_badge: w >= 900.0,
+            show_volume_slider: w >= 820.0,
+            volume_slider_w: if is_expanded { 88.0 } else { 64.0 },
+            compact_transport: w < 880.0,
+        }
+    }
+}
+
 /// Isolated bottom PlayerBar entity so 200 ms `PlaybackClock` position ticks
 /// never force `RootView` or active album/playlist/library lists to re-render.
 pub struct PlayerBarView {
     store: Entity<AppStore>,
+    seek_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    vol_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl PlayerBarView {
-    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let clock = store.read(cx).playback_clock.clone();
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         cx.observe(&clock, |_, _, cx| cx.notify()).detach();
-        Self { store }
+        cx.observe_window_bounds(window, |_, _, cx| cx.notify())
+            .detach();
+        Self {
+            store,
+            seek_bounds: Rc::new(Cell::new(None)),
+            vol_bounds: Rc::new(Cell::new(None)),
+        }
     }
 }
 
@@ -40,7 +106,15 @@ impl Render for PlayerBarView {
         let width_px = f32::from(window.viewport_size().width).max(320.0);
         let bp = Breakpoint::from_width(width_px);
         let theme = ThemeTokens::for_mode(self.store.read(cx).model.theme_mode());
-        render_player_bar(bp, width_px, &theme, &self.store, cx)
+        render_player_bar(
+            bp,
+            width_px,
+            &theme,
+            &self.store,
+            &self.seek_bounds,
+            &self.vol_bounds,
+            cx,
+        )
     }
 }
 
@@ -50,6 +124,8 @@ pub fn render_player_bar<V: 'static>(
     viewport_width: f32,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
+    seek_bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+    vol_bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let (
@@ -110,6 +186,8 @@ pub fn render_player_bar<V: 'static>(
         return div()
             .h(px(62.0))
             .w_full()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .px(px(12.0))
             .bg(theme.bg_chrome)
             .border_t_1()
@@ -175,6 +253,7 @@ pub fn render_player_bar<V: 'static>(
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -200,9 +279,7 @@ pub fn render_player_bar<V: 'static>(
             .into_any_element();
     }
 
-    let left_col_w = 290.0_f32;
-    let right_col_w = 340.0_f32;
-    let center_bar_w = (viewport_width - left_col_w - right_col_w - 130.0).clamp(240.0, 520.0);
+    let layout = PlayerBarLayout::for_width(viewport_width);
 
     let store_open_np = store.clone();
     let store_fav = store.clone();
@@ -213,40 +290,56 @@ pub fn render_player_bar<V: 'static>(
     let store_next = store.clone();
     let store_rep = store.clone();
     let store_seek = store.clone();
+    let store_seek_drag = store.clone();
     let store_queue = store.clone();
     let store_mute = store.clone();
     let store_vol = store.clone();
+    let store_vol_drag = store.clone();
     let store_sound = store.clone();
     let store_lyr = store.clone();
 
+    let seek_bounds_paint = Rc::clone(seek_bounds);
+    let seek_bounds_down = Rc::clone(seek_bounds);
+    let seek_bounds_move = Rc::clone(seek_bounds);
+    let vol_bounds_paint = Rc::clone(vol_bounds);
+    let vol_bounds_down = Rc::clone(vol_bounds);
+    let vol_bounds_move = Rc::clone(vol_bounds);
+
     let track_for_fav = current_track.clone();
-    let repeat_label = match repeat {
-        RepeatMode::Off => "↻",
-        RepeatMode::All => "↻ All",
-        RepeatMode::One => "↻ 1",
+    let repeat_label = match (repeat, layout.compact_transport) {
+        (RepeatMode::Off, _) => "↻",
+        (RepeatMode::All, true) => "↻A",
+        (RepeatMode::All, false) => "↻ All",
+        (RepeatMode::One, true) => "↻1",
+        (RepeatMode::One, false) => "↻ 1",
     };
 
     div()
         .h(px(76.0))
         .w_full()
-        .px(px(16.0))
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .px(px(layout.padding_x))
         .bg(theme.bg_chrome)
         .border_t_1()
         .border_color(theme.border_subtle)
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(16.0))
-        // LEFT: Artwork + Track Title + Artist + Heart + Lyrics
+        .gap(px(layout.col_gap))
+        // LEFT: Artwork + Track Title + Artist + Heart + optional Lyrics
         .child(
             div()
-                .w(px(left_col_w))
+                .w(px(layout.left_col_w))
+                .flex_shrink_0()
+                .min_w(px(0.0))
                 .flex()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(if layout.compact_transport { 8.0 } else { 12.0 }))
                 .child(
                     div()
                         .id("pb-open-queue")
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             store_open_np.update(cx, |s, cx| {
@@ -255,7 +348,7 @@ pub fn render_player_bar<V: 'static>(
                         })
                         .child(cover_box(
                             current_track.as_ref().map(|t| t.artwork_url.as_str()).unwrap_or(""),
-                            48.0,
+                            layout.cover_size,
                             6.0,
                             current_track.as_ref().map(|t| t.name.as_str()).unwrap_or("♪"),
                             theme,
@@ -266,7 +359,7 @@ pub fn render_player_bar<V: 'static>(
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(0.0))
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -303,27 +396,31 @@ pub fn render_player_bar<V: 'static>(
                         is_fav,
                         theme,
                     )
+                    .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         if let Some(t) = track_for_fav.clone() {
                             store_fav.update(cx, |s, cx| s.toggle_favorite(t, cx));
                         }
                     }),
                 )
-                .child(
-                    icon_button("pb-lyrics", "🎤", 28.0, false, theme).on_mouse_down(
-                        MouseButton::Left,
-                        move |_, _, cx| {
-                            store_lyr.update(cx, |s, cx| {
-                                s.toggle_queue_overlay(NowPlayingTab::Lyrics, cx);
-                            });
-                        },
-                    ),
-                ),
+                .when(layout.show_lyrics_btn, |row| {
+                    row.child(
+                        icon_button("pb-lyrics", "🎤", 28.0, false, theme)
+                            .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                store_lyr.update(cx, |s, cx| {
+                                    s.toggle_queue_overlay(NowPlayingTab::Lyrics, cx);
+                                });
+                            }),
+                    )
+                }),
         )
         // CENTER: Transport buttons (Shuffle, Prev, Play/Pause, Stop, Next, Repeat) + Seek bar
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
+                .max_w(px(640.0))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -333,7 +430,7 @@ pub fn render_player_bar<V: 'static>(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(if layout.compact_transport { 4.0 } else { 10.0 }))
                         .child(
                             icon_button("pb-shuffle", "⇄", 28.0, shuffle, theme)
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -379,22 +476,30 @@ pub fn render_player_bar<V: 'static>(
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w(px(0.0))
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(3.0))
-                                .bg(theme.bg_surface)
-                                .text_size(px(10.0))
-                                .text_color(theme.text_secondary)
-                                .child(source_label),
-                        )
+                        .when(layout.show_source_badge && !source_label.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .max_w(px(120.0))
+                                    .flex_shrink_0()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .bg(theme.bg_surface)
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_secondary)
+                                    .truncate()
+                                    .child(source_label),
+                            )
+                        })
                         .child(
                             div()
                                 .w(px(36.0))
+                                .flex_shrink_0()
                                 .text_size(px(11.0))
                                 .text_color(theme.text_muted)
                                 .text_right()
@@ -402,20 +507,39 @@ pub fn render_player_bar<V: 'static>(
                         )
                         .child(
                             div()
+                                .on_children_prepainted(move |bounds, _, _| {
+                                    if let Some(track_bounds) = bounds.first().copied() {
+                                        seek_bounds_paint.set(Some(track_bounds));
+                                    }
+                                })
                                 .id("pb-seek-track")
-                                .w(px(center_bar_w))
-                                .h(px(14.0))
+                                .flex_1()
+                                .min_w(px(48.0))
+                                .h(px(18.0))
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                                    let win_w: f32 = window.viewport_size().width.into();
-                                    let bar_left = (win_w - center_bar_w) * 0.5;
-                                    let click_x: f32 = ev.position.x.into();
-                                    let frac = ((click_x - bar_left) / center_bar_w).clamp(0.0, 1.0);
-                                    if dur_ms > 0 {
-                                        let target = (dur_ms as f32 * frac) as u64;
+                                .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                                    if let Some(b) = seek_bounds_down.get()
+                                        && dur_ms > 0
+                                    {
+                                        let w: f32 = b.size.width.into();
+                                        let frac =
+                                            slider_fraction(ev.position.x.into(), b.origin.x.into(), w);
+                                        let target = (dur_ms as f32 * frac).round() as u64;
                                         store_seek.update(cx, |s, cx| s.seek_ms(target, cx));
+                                    }
+                                })
+                                .on_mouse_move(move |ev, _, cx| {
+                                    if ev.pressed_button == Some(MouseButton::Left)
+                                        && let Some(b) = seek_bounds_move.get()
+                                        && dur_ms > 0
+                                    {
+                                        let w: f32 = b.size.width.into();
+                                        let frac =
+                                            slider_fraction(ev.position.x.into(), b.origin.x.into(), w);
+                                        let target = (dur_ms as f32 * frac).round() as u64;
+                                        store_seek_drag.update(cx, |s, cx| s.seek_ms(target, cx));
                                     }
                                 })
                                 .child(
@@ -437,6 +561,7 @@ pub fn render_player_bar<V: 'static>(
                         .child(
                             div()
                                 .w(px(36.0))
+                                .flex_shrink_0()
                                 .text_size(px(11.0))
                                 .text_color(theme.text_muted)
                                 .child(format_duration_ms(dur_ms)),
@@ -446,12 +571,15 @@ pub fn render_player_bar<V: 'static>(
         // RIGHT: Quality badge + Queue toggle + Mute + Volume slider + Sound/EQ Popover
         .child(
             div()
-                .w(px(right_col_w))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(px(10.0))
-                .child(quality_badge(theme, format_label, hi_res))
+                .gap(px(if layout.compact_transport { 6.0 } else { 10.0 }))
+                .when_some(layout.right_col_w, |el, w| el.w(px(w)))
+                .when(layout.show_quality_badge, |row| {
+                    row.child(quality_badge(theme, format_label, hi_res))
+                })
                 .child(
                     icon_button("pb-queue-btn", "☰", 30.0, queue_open, theme)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -478,38 +606,61 @@ pub fn render_player_bar<V: 'static>(
                         store_mute.update(cx, |s, cx| s.toggle_mute(cx));
                     }),
                 )
-                .child(
-                    div()
-                        .id("pb-vol-slider")
-                        .w(px(88.0))
-                        .h(px(16.0))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                            let win_w: f32 = window.viewport_size().width.into();
-                            // Right edge padding 16px + Sound button (~38px) + gap (10px) -> slider ends ~64px from right.
-                            let slider_left = (win_w - 64.0 - 88.0).max(0.0);
-                            let click_x: f32 = ev.position.x.into();
-                            let frac = ((click_x - slider_left) / 88.0).clamp(0.0, 1.0);
-                            store_vol.update(cx, |s, cx| s.set_volume(frac, cx));
-                        })
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(4.0))
-                                .rounded(px(2.0))
-                                .bg(theme.border_strong)
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .w(relative(volume.clamp(0.0, 1.0)))
-                                        .h_full()
-                                        .rounded(px(2.0))
-                                        .bg(theme.text_primary),
-                                ),
-                        ),
-                )
+                .when(layout.show_volume_slider, |row| {
+                    row.child(
+                        div()
+                            .on_children_prepainted(move |bounds, _, _| {
+                                if let Some(slider_bounds) = bounds.first().copied() {
+                                    vol_bounds_paint.set(Some(slider_bounds));
+                                }
+                            })
+                            .id("pb-vol-slider")
+                            .w(px(layout.volume_slider_w))
+                            .h(px(18.0))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                                if let Some(b) = vol_bounds_down.get() {
+                                    let w: f32 = b.size.width.into();
+                                    let frac = slider_fraction(
+                                        ev.position.x.into(),
+                                        b.origin.x.into(),
+                                        w,
+                                    );
+                                    store_vol.update(cx, |s, cx| s.set_volume(frac, cx));
+                                }
+                            })
+                            .on_mouse_move(move |ev, _, cx| {
+                                if ev.pressed_button == Some(MouseButton::Left)
+                                    && let Some(b) = vol_bounds_move.get()
+                                {
+                                    let w: f32 = b.size.width.into();
+                                    let frac = slider_fraction(
+                                        ev.position.x.into(),
+                                        b.origin.x.into(),
+                                        w,
+                                    );
+                                    store_vol_drag.update(cx, |s, cx| s.set_volume(frac, cx));
+                                }
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(4.0))
+                                    .rounded(px(2.0))
+                                    .bg(theme.border_strong)
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .w(relative(volume.clamp(0.0, 1.0)))
+                                            .h_full()
+                                            .rounded(px(2.0))
+                                            .bg(theme.text_primary),
+                                    ),
+                            ),
+                    )
+                })
                 .child(
                     icon_button("pb-sound-pop", "🎚", 30.0, overlay_eq, theme)
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {

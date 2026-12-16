@@ -42,7 +42,7 @@ impl RootView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let store_for_pb = store.clone();
-        let player_bar = cx.new(|cx| PlayerBarView::new(store_for_pb, cx));
+        let player_bar = cx.new(|cx| PlayerBarView::new(store_for_pb, window, cx));
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         Self {

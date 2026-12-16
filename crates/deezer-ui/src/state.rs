@@ -262,6 +262,7 @@ pub struct AppModel {
     pub user_playlists: Arc<Vec<Playlist>>,
     pub saved_albums: Arc<Vec<Album>>,
     pub saved_artists: Arc<Vec<ArtistInfo>>,
+    pub favorite_artist_ids: HashSet<String>,
     pub podcasts: Vec<Podcast>,
 
     pub search_query: String,
@@ -337,6 +338,7 @@ impl AppModel {
             user_playlists: Arc::new(Vec::new()),
             saved_albums: Arc::new(Vec::new()),
             saved_artists: Arc::new(Vec::new()),
+            favorite_artist_ids: HashSet::new(),
             podcasts: Vec::new(),
             search_query: String::new(),
             recent_searches: Vec::new(),
@@ -450,6 +452,11 @@ impl AppModel {
             self.saved_albums = Arc::new(albums);
         }
         self.favorites = Arc::new(tracks);
+    }
+
+    pub fn set_favorite_artists(&mut self, artists: Vec<ArtistInfo>) {
+        self.favorite_artist_ids = artists.iter().map(|a| a.id.clone()).collect();
+        self.saved_artists = Arc::new(artists);
     }
 
     /// Number of queued tracks remaining after the current cursor.
@@ -1085,6 +1092,9 @@ impl AppStore {
         self.model.favorites = Arc::new(Vec::new());
         self.model.favorite_ids.clear();
         self.model.user_playlists = Arc::new(Vec::new());
+        self.model.saved_albums = Arc::new(Vec::new());
+        self.model.saved_artists = Arc::new(Vec::new());
+        self.model.favorite_artist_ids.clear();
         self.model.flow_tracks.clear();
         self.model.flow_active = false;
         self.model.flow_refetching = false;
@@ -1103,18 +1113,19 @@ impl AppStore {
         cx.spawn(async move |this, cx| {
             let res = handle
                 .spawn(async move {
-                    let (charts, flow, favs, playlists) = tokio::join!(
+                    let (charts, flow, favs, playlists, fav_artists) = tokio::join!(
                         client.charts("0"),
                         client.flow(),
                         client.favorites(),
                         client.playlists(),
+                        client.favorite_artists(),
                     );
-                    (charts, flow, favs, playlists)
+                    (charts, flow, favs, playlists, fav_artists)
                 })
                 .await;
 
             let _ = this.update(cx, |store, cx| {
-                if let Ok((charts, flow, favs, playlists)) = res {
+                if let Ok((charts, flow, favs, playlists, fav_artists)) = res {
                     if let Ok(ch) = charts {
                         store.model.charts = Some(ch);
                     }
@@ -1126,6 +1137,9 @@ impl AppStore {
                     }
                     if let Ok(pls) = playlists {
                         store.model.user_playlists = Arc::new(pls);
+                    }
+                    if let Ok(arts) = fav_artists {
+                        store.model.set_favorite_artists(arts);
                     }
                     cx.notify();
                 }
@@ -1257,15 +1271,6 @@ impl AppStore {
             let _ = this.update(cx, |store, cx| {
                 store.model.detail_loading = false;
                 if let Ok(Ok(page)) = res {
-                    if !store
-                        .model
-                        .saved_artists
-                        .iter()
-                        .any(|a| a.id == page.artist.id)
-                    {
-                        Arc::make_mut(&mut store.model.saved_artists)
-                            .insert(0, page.artist.clone());
-                    }
                     store.model.detail_artist = Some(page);
                 }
                 cx.notify();
@@ -1863,6 +1868,39 @@ impl AppStore {
                         client.remove_favorite_track(&tid).await
                     } else {
                         client.add_favorite_track(&tid).await
+                    }
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    pub fn toggle_favorite_artist(&mut self, artist: ArtistInfo, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let is_fav = self.model.favorite_artist_ids.contains(&artist.id);
+        let artists = Arc::make_mut(&mut self.model.saved_artists);
+        if is_fav {
+            self.model.favorite_artist_ids.remove(&artist.id);
+            artists.retain(|a| a.id != artist.id);
+        } else {
+            self.model.favorite_artist_ids.insert(artist.id.clone());
+            if !artists.iter().any(|a| a.id == artist.id) {
+                artists.insert(0, artist.clone());
+            }
+        }
+        cx.notify();
+
+        let handle = self.tokio.clone();
+        let aid = artist.id;
+        cx.spawn(async move |_, _| {
+            let _ = handle
+                .spawn(async move {
+                    if is_fav {
+                        client.remove_favorite_artist(&aid).await
+                    } else {
+                        client.add_favorite_artist(&aid).await
                     }
                 })
                 .await;

@@ -16,3 +16,4 @@ pub use state::{
 };
 pub use theme::{ThemeMode, ThemeTokens};
 pub use views::RootView;
+pub use views::player_bar::{PlayerBarLayout, slider_fraction};

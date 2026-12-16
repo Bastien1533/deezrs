@@ -20,7 +20,8 @@ use crate::state::{AppStore, ArtistTab};
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
 use crate::views::components::{
-    album_card, artist_circle_card, cover_box, format_fans, pill_button, track_row, underline_tab,
+    album_card, artist_circle_card, cover_box, format_fans, icon_button, pill_button, track_row,
+    underline_tab,
 };
 
 pub fn render_artist_page(
@@ -57,7 +58,10 @@ pub fn render_artist_page(
     };
 
     let artist = &page.artist;
+    let is_fav_artist = store.read(cx).model.favorite_artist_ids.contains(&artist.id);
+    let artist_fav = artist.clone();
     let store_mix = store.clone();
+    let store_fav = store.clone();
     let aid_mix = artist.id.clone();
     let aname_mix = artist.name.clone();
 
@@ -123,6 +127,19 @@ pub fn render_artist_page(
                             });
                         },
                     ),
+                )
+                .child(
+                    icon_button(
+                        "art-fav-btn",
+                        if is_fav_artist { "♥" } else { "♡" },
+                        34.0,
+                        is_fav_artist,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        let a = artist_fav.clone();
+                        store_fav.update(cx, |s, cx| s.toggle_favorite_artist(a, cx));
+                    }),
                 ),
         )
         .child(

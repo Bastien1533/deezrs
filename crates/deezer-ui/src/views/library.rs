@@ -295,19 +295,9 @@ pub fn render_artists_grid(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let artists: Arc<Vec<ArtistInfo>> = {
+    let (artists, logged_in): (Arc<Vec<ArtistInfo>>, bool) = {
         let s = store.read(cx);
-        if !s.model.saved_artists.is_empty() {
-            Arc::clone(&s.model.saved_artists)
-        } else {
-            Arc::new(
-                s.model
-                    .charts
-                    .as_ref()
-                    .map(|c| c.artists.clone())
-                    .unwrap_or_default(),
-            )
-        }
+        (Arc::clone(&s.model.saved_artists), s.client.is_some())
     };
 
     let mut root = div()
@@ -346,7 +336,11 @@ pub fn render_artists_grid(
             div()
                 .text_size(px(13.0))
                 .text_color(theme.text_secondary)
-                .child("No artists loaded yet."),
+                .child(if logged_in {
+                    "No favourite artists yet."
+                } else {
+                    "Sign in to see your favourite artists."
+                }),
         );
     } else {
         let cols = bp.grid_columns(content_width).max(2);

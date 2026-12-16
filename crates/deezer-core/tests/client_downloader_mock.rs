@@ -1041,3 +1041,150 @@ async fn guest_prepare_stream_returns_preview_when_allowed() {
         .unwrap_err();
     assert!(matches!(strict_err, DeezerError::NotLoggedIn));
 }
+
+#[tokio::test]
+async fn favorite_artists_fetches_gw_falls_back_to_rest_and_toggles_favorite() {
+    use std::sync::Mutex;
+
+    let gw_return_empty = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let recorded_gw = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+
+    let empty_flag = gw_return_empty.clone();
+    let rec = recorded_gw.clone();
+
+    let base = spawn_mock_server(move |req| {
+        let body_str = String::from_utf8_lossy(&req.body).to_string();
+
+        if req.target.contains("method=deezer.getUserData") {
+            return MockResponse::json(json!({
+                "error": {},
+                "results": {
+                    "checkForm": "tok-art",
+                    "USER": {
+                        "USER_ID": 77,
+                        "BLOG_NAME": "Listener",
+                        "OPTIONS": {
+                            "license_token": "lic-art",
+                            "web_hq": true
+                        }
+                    }
+                }
+            }));
+        }
+
+        if req.target.contains("method=deezer.pageProfile") {
+            rec.lock()
+                .unwrap()
+                .push(("deezer.pageProfile".into(), body_str));
+            if empty_flag.load(Ordering::SeqCst) {
+                return MockResponse::json(json!({
+                    "error": {},
+                    "results": { "TAB": { "artists": { "data": [] } } }
+                }));
+            }
+            return MockResponse::json(json!({
+                "error": {},
+                "results": {
+                    "TAB": {
+                        "artists": {
+                            "data": [
+                                {
+                                    "ART_ID": "27",
+                                    "ART_NAME": "Daft Punk",
+                                    "ART_PICTURE": "pic_daft",
+                                    "NB_FAN": "4500000"
+                                },
+                                {
+                                    "ART_ID": "27",
+                                    "ART_NAME": "Daft Punk",
+                                    "ART_PICTURE": "pic_daft",
+                                    "NB_FAN": "4500000"
+                                },
+                                {
+                                    "ART_ID": "29",
+                                    "ART_NAME": "Justice",
+                                    "ART_PICTURE": "pic_justice",
+                                    "NB_FAN": "1200000"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }));
+        }
+
+        if req.target.starts_with("/rest/user/77/artists") {
+            return MockResponse::json(json!({
+                "data": [
+                    {
+                        "id": 31,
+                        "name": "Phoenix",
+                        "picture_medium": "http://127.0.0.1/rest/phoenix.jpg",
+                        "nb_fan": 900000
+                    }
+                ]
+            }));
+        }
+
+        if req.target.contains("method=artist.addFavorite") {
+            rec.lock()
+                .unwrap()
+                .push(("artist.addFavorite".into(), body_str));
+            return MockResponse::json(json!({ "error": {}, "results": true }));
+        }
+
+        if req.target.contains("method=artist.deleteFavorite") {
+            rec.lock()
+                .unwrap()
+                .push(("artist.deleteFavorite".into(), body_str));
+            return MockResponse::json(json!({ "error": {}, "results": true }));
+        }
+
+        MockResponse::json(json!({ "error": {} }))
+    })
+    .await;
+
+    let client = DeezerClient::with_endpoints("valid-arl", endpoints_for(&base)).unwrap();
+    client.login().await.expect("login ok");
+
+    // 1. Primary GW deezer.pageProfile tab="artists" parses & deduplicates.
+    let gw_artists = client.favorite_artists().await.expect("gw favorite artists");
+    assert_eq!(gw_artists.len(), 2);
+    assert_eq!(gw_artists[0].id, "27");
+    assert_eq!(gw_artists[0].name, "Daft Punk");
+    assert_eq!(gw_artists[0].nb_fans, 4_500_000);
+    assert!(gw_artists[0].artwork_url.contains("/images/artist/pic_daft/"));
+    assert_eq!(gw_artists[1].id, "29");
+
+    // 2. Fallback to REST /user/{uid}/artists when GW returns empty.
+    gw_return_empty.store(true, Ordering::SeqCst);
+    let rest_artists = client
+        .favorite_artists()
+        .await
+        .expect("rest fallback favorite artists");
+    assert_eq!(rest_artists.len(), 1);
+    assert_eq!(rest_artists[0].id, "31");
+    assert_eq!(rest_artists[0].name, "Phoenix");
+    assert_eq!(
+        rest_artists[0].artwork_url,
+        "http://127.0.0.1/rest/phoenix.jpg"
+    );
+
+    // 3. Add and remove favorite artist GW mutations.
+    client
+        .add_favorite_artist("999")
+        .await
+        .expect("add_favorite_artist");
+    client
+        .remove_favorite_artist("999")
+        .await
+        .expect("remove_favorite_artist");
+
+    let calls = recorded_gw.lock().unwrap();
+    assert!(calls.iter().any(|(m, b)| m == "artist.addFavorite" && b.contains("\"ART_ID\":\"999\"")));
+    assert!(
+        calls
+            .iter()
+            .any(|(m, b)| m == "artist.deleteFavorite" && b.contains("\"ART_ID\":\"999\""))
+    );
+}

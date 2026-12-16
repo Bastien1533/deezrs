@@ -1,0 +1,25 @@
+[package]
+name = "deezer-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure-Rust Deezer API client, Blowfish CBC stripe decryptor, queue, encrypted LRU cache, and Deemix-style offline downloader"
+
+[dependencies]
+blowfish.workspace = true
+bytes.workspace = true
+cbc.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+lofty.workspace = true
+md-5.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+sanitize-filename.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true

@@ -1,0 +1,61 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/deezer-core",
+    # Subsequent milestones will add:
+    # "crates/deezer-audio",
+    # "crates/deezer-connect",
+    # "crates/deezer-ui",
+    # "crates/desktop-app",
+    # Future: "crates/mobile-app"
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+
+[workspace.dependencies]
+# --- Async & HTTP (Zero OpenSSL / Zero aws-lc-sys) ---
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "http2"] }
+futures-util = "0.3.31"
+bytes = "1.10.1"
+
+# --- Pure-Rust Crypto (Blowfish BF_CBC_STRIPE + MD5 key derivation) ---
+blowfish = "0.10.0"
+cbc = "0.2.1"
+md-5 = "0.11.0"
+hex = "0.4.3"
+subtle = "2.6.1"
+rand = "0.9.1"
+
+# --- Serialization, Errors, Logging, Pure-Rust Metadata Tagging ---
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.140"
+thiserror = "2.0.12"
+tracing = "0.1.41"
+lofty = { version = "0.26.0", default-features = false }
+sanitize-filename = "0.6.0"
+url = "2.5.4"
+
+# --- Audio Decoding & Cross-Platform Output (Milestone 2) ---
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "id3v2"] }
+cpal = "0.18.2"
+ringbuf = "0.4.8"
+rubato = "0.16.2"
+
+# --- OpenDeezer Connect (Milestone 4) ---
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+socket2 = "0.6.7"
+tokio-stream = "0.1.17"
+if-addrs = "0.13.4"
+
+# --- GPUI Desktop (Milestone 3) ---
+gpui = { version = "0.3.0", default-features = false }
+gpui_platform = "0.3.0"
+
+# --- Desktop OS Integration (Milestone 3) ---
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
+directories = "6.0.0"

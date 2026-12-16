@@ -216,7 +216,8 @@ pub fn render_player_bar<V: 'static>(
             hi_res,
             s.model.current_source_label.clone(),
             matches!(s.model.overlay, OverlayState::SoundPopover),
-            matches!(s.model.overlay, OverlayState::QueueOverlay(_)),
+            matches!(s.model.overlay, OverlayState::QueueOverlay(_))
+                || s.model.queue_sync_conflict_device.is_some(),
             matches!(s.model.overlay, OverlayState::ConnectPicker) || connect_active,
         )
     };

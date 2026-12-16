@@ -8,8 +8,11 @@ pub mod client;
 pub mod crypto;
 pub mod downloader;
 pub mod error;
+pub mod live_ws;
 pub mod models;
+pub mod pipe;
 pub mod queue;
+pub mod queue_sync;
 pub mod tagger;
 pub mod templates;
 
@@ -21,13 +24,25 @@ pub use downloader::{
     OverwriteMode, download_stream_to_file,
 };
 pub use error::{DeezerError, Result};
+pub use live_ws::{
+    LiveEvent, LiveWsHandle, build_queue_sync_frame, build_queue_sync_subscribe_frame,
+    build_stream_play_frame, build_subscribe_frame, parse_queue_sync_frame, parse_stream_frame,
+    queue_sync_channel_name, stream_channel_name,
+};
 pub use models::{
     Account, Album, Artist, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, Episode,
     FileSizes, LyricLine, Lyrics, MediaFormat, Playlist, Podcast, PrepareStreamOptions, Profile,
     SearchResults, StreamPlan, Track, build_format_chain, cover_url_from_md5,
     picture_url_from_md5, replay_gain_string,
 };
+pub use pipe::DeezerPipeQueueBackend;
 pub use queue::{PlayQueue, RepeatMode};
+pub use queue_sync::{
+    CloudQueueBackend, HydratedQueue, MAX_CLOUD_QUEUE_ITEMS, PersistedQueueFile,
+    QueueMutationOutcome, QueueSyncEngine, QueueSyncStatus, RemoteDecision, SyncedQueueItem,
+    SyncedQueueSnapshot, format_remote_device_name, hydrate_snapshot, load_local_queue_snapshot,
+    new_uuid_v4, now_rfc3339_utc, save_local_queue_snapshot,
+};
 pub use tagger::{
     RetagFields, RetagResult, TagChange, TagOptions, read_isrc, refresh_tags_merge, tag_audio_file,
 };

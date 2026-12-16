@@ -46,6 +46,13 @@ pub struct RootView {
 impl RootView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let store_for_act = store.clone();
+        cx.observe_window_activation(window, move |_, window, cx| {
+            if window.is_window_active() {
+                store_for_act.update(cx, |s, cx| s.pull_cloud_queue_once(false, cx));
+            }
+        })
+        .detach();
         let store_for_pb = store.clone();
         let player_bar = cx.new(|cx| PlayerBarView::new(store_for_pb, window, cx));
         let focus_handle = cx.focus_handle();
@@ -240,6 +247,8 @@ impl Render for RootView {
             reduced_motion,
             route_seq,
             connect_active,
+            cloud_conflict_device,
+            cloud_conflict_tracks,
         ) = {
             let s = self.store.read(cx);
             let active_dl = s.model.downloads.iter().filter(|d| !d.finished).count();
@@ -260,6 +269,8 @@ impl Render for RootView {
                 s.model.settings.reduced_motion,
                 s.model.route_transition_seq,
                 s.model.connect_active_device.clone(),
+                s.model.queue_sync_conflict_device.clone(),
+                s.model.queue_sync_conflict_track_count,
             )
         };
 
@@ -328,6 +339,14 @@ impl Render for RootView {
                 .when_some(connect_active.clone(), |el, dev| {
                     el.child(render_remote_banner(&dev.name, &theme, &store))
                 })
+                .when_some(cloud_conflict_device.clone(), |el, dev| {
+                    el.child(render_cloud_conflict_banner(
+                        &dev,
+                        cloud_conflict_tracks,
+                        &theme,
+                        &store,
+                    ))
+                })
                 .child(self.player_bar.clone())
                 .child(render_compact_tab_bar(&route, active_dl, safe_area.bottom, &theme, &store));
         } else {
@@ -384,6 +403,14 @@ impl Render for RootView {
                 )
                 .when_some(connect_active, |el, dev| {
                     el.child(render_remote_banner(&dev.name, &theme, &store))
+                })
+                .when_some(cloud_conflict_device, |el, dev| {
+                    el.child(render_cloud_conflict_banner(
+                        &dev,
+                        cloud_conflict_tracks,
+                        &theme,
+                        &store,
+                    ))
                 })
                 .child(self.player_bar.clone());
         }
@@ -983,6 +1010,97 @@ fn render_remote_banner(
                     store_disc.update(cx, |s, cx| s.disconnect_remote(cx));
                 })
                 .child("Disconnect"),
+        )
+        .into_any_element()
+}
+
+fn render_cloud_conflict_banner(
+    device_name: &str,
+    track_count: usize,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+) -> AnyElement {
+    let store_sync = store.clone();
+    let store_take = store.clone();
+    let store_dismiss = store.clone();
+    let track_suffix = if track_count > 0 {
+        format!(" ({track_count} tracks)")
+    } else {
+        String::new()
+    };
+
+    div()
+        .w_full()
+        .min_h(px(34.0))
+        .px(px(16.0))
+        .py(px(5.0))
+        .bg(theme.bg_surface)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_primary)
+                .child(Icon::new(IconName::RefreshCw).small().color(theme.accent))
+                .child(
+                    div()
+                        .truncate()
+                        .child(format!("Updated on {device_name}{track_suffix}")),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id("cloud-sync-adopt-btn")
+                        .px(px(11.0))
+                        .py(px(4.0))
+                        .rounded(px(999.0))
+                        .bg(theme.accent)
+                        .hover(|s| s.bg(theme.accent_violet))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_on_accent)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            store_sync.update(cx, |s, cx| s.sync_cloud_queue_now(cx));
+                        })
+                        .child("Sync now"),
+                )
+                .child(
+                    div()
+                        .id("cloud-sync-takeover-btn")
+                        .px(px(11.0))
+                        .py(px(4.0))
+                        .rounded(px(999.0))
+                        .bg(theme.bg_chrome)
+                        .hover(|s| s.bg(theme.bg_hover))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            store_take.update(cx, |s, cx| s.take_over_cloud_queue(cx));
+                        })
+                        .child("Take over"),
+                )
+                .child(
+                    icon_button("cloud-sync-dismiss-btn", IconName::X, 22.0, false, theme)
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            store_dismiss.update(cx, |s, cx| s.dismiss_cloud_queue_conflict(cx));
+                        }),
+                ),
         )
         .into_any_element()
 }

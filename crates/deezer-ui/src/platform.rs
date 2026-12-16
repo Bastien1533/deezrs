@@ -46,6 +46,7 @@ pub struct UiSettings {
     pub connect_auth_mode: String,
     pub connect_port: u16,
     pub connect_token: String,
+    pub cloud_queue_sync: bool,
 }
 
 impl Default for UiSettings {
@@ -81,6 +82,7 @@ impl Default for UiSettings {
             connect_auth_mode: "account".to_string(),
             connect_port: 7654,
             connect_token: String::new(),
+            cloud_queue_sync: true,
         }
     }
 }

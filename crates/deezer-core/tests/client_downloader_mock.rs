@@ -182,6 +182,9 @@ fn endpoints_for(base: &str) -> DeezerEndpoints {
         gw_url: format!("{base}/gw"),
         media_url: format!("{base}/media"),
         rest_url: format!("{base}/rest"),
+        auth_url: format!("{base}/auth"),
+        pipe_url: format!("{base}/pipe"),
+        live_ws_url: format!("{base}/ws/"),
     }
 }
 

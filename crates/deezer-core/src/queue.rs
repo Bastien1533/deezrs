@@ -75,6 +75,11 @@ impl PlayQueue {
         &self.items
     }
 
+    /// Active playback order as indices into [`Self::items`].
+    pub fn order_indices(&self) -> &[usize] {
+        &self.order
+    }
+
     /// Tracks in the active playback order (shuffled when shuffle is enabled).
     pub fn ordered_tracks(&self) -> Vec<&Track> {
         self.order
@@ -156,6 +161,40 @@ impl PlayQueue {
             self.order = (0..self.items.len()).collect();
             self.position = current_item_idx;
         }
+    }
+
+    /// Restore queue state directly from a local or cloud-synced snapshot without
+    /// mutating listening history or re-shuffling.
+    ///
+    /// - `items` holds the canonical (unshuffled) track list.
+    /// - `order` (when valid and matching `items.len()`) holds the active playback
+    ///   index order (used when `shuffle == true` and `originalQueue` was provided).
+    pub fn restore_synced(
+        &mut self,
+        items: Vec<Track>,
+        order: Option<Vec<usize>>,
+        position: Option<usize>,
+        repeat: RepeatMode,
+        shuffle: bool,
+    ) -> Option<&Track> {
+        self.items = items;
+        self.repeat = repeat;
+        self.shuffle = shuffle;
+
+        if self.items.is_empty() {
+            self.order.clear();
+            self.position = None;
+            return None;
+        }
+
+        let valid_order = order.filter(|ord| {
+            !ord.is_empty() && ord.iter().all(|&idx| idx < self.items.len())
+        });
+        self.order = valid_order.unwrap_or_else(|| (0..self.items.len()).collect());
+        self.position = position
+            .map(|p| p.min(self.order.len().saturating_sub(1)))
+            .or(Some(0));
+        self.current()
     }
 
     /// Replace the entire queue and select `start_index` (clamped if out of range).

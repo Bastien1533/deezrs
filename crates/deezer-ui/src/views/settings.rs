@@ -27,6 +27,7 @@ pub fn render_settings(
         connect_running,
         connect_addr,
         connect_code,
+        cloud_sync_label,
     ) = {
         let s = store.read(cx);
         (
@@ -38,6 +39,7 @@ pub fn render_settings(
             s.model.connect_host_running,
             s.model.connect_host_addr.clone(),
             s.model.connect_pairing_code.clone(),
+            s.model.queue_sync_status().short_label(),
         )
     };
 
@@ -50,6 +52,7 @@ pub fn render_settings(
     let store_motion = store.clone();
     let store_connect_host = store.clone();
     let store_connect_code = store.clone();
+    let store_cloud_toggle = store.clone();
     let store_eq = store.clone();
     let store_dl_open = store.clone();
     let dl_dir = settings.download_dir.clone();
@@ -583,6 +586,63 @@ pub fn render_settings(
         ],
     );
 
+    let cloud_sync_card = section_card(
+        "Cloud Queue Sync (Official Deezer)",
+        theme,
+        vec![
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.text_primary)
+                                .child(if settings.cloud_queue_sync {
+                                    "Sync active playing queue across Deezer Desktop, Web, and Mobile"
+                                        .to_string()
+                                } else {
+                                    "Cloud queue sync paused (local queue persistence stays active)"
+                                        .to_string()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(if account.logged_in {
+                                    format!("Status: {cloud_sync_label} · Automatically stops local playback and syncs when another Deezer client takes over")
+                                } else {
+                                    "Sign in with a paid Deezer ARL to enable cloud queue sync."
+                                        .to_string()
+                                }),
+                        ),
+                )
+                .child(
+                    pill_button(
+                        "set-cloud-sync-toggle",
+                        if settings.cloud_queue_sync {
+                            "Enabled"
+                        } else {
+                            "Disabled"
+                        },
+                        settings.cloud_queue_sync,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        store_cloud_toggle.update(cx, |s, cx| s.toggle_cloud_queue_sync(cx));
+                    }),
+                )
+                .into_any_element(),
+        ],
+    );
+
     div()
         .w_full()
         .p(px(24.0))
@@ -600,6 +660,7 @@ pub fn render_settings(
         .child(quality_card)
         .child(audio_card)
         .child(storage_appearance_card)
+        .child(cloud_sync_card)
         .child(connect_card)
         .into_any_element()
 }

@@ -38,6 +38,10 @@ pub fn render_queue_overlay(
         fmt_label,
         is_hi_res,
         is_fav,
+        logged_in,
+        cloud_sync_label,
+        conflict_device,
+        conflict_tracks,
     ) = {
         let s = store.read(cx);
         let cur = s.model.queue.current().cloned();
@@ -56,6 +60,10 @@ pub fn render_queue_overlay(
             fmt.map(quality_badge_label).unwrap_or("MP3 320").to_string(),
             fmt.is_some_and(|f| f.is_hi_res()),
             is_fav,
+            s.model.account.logged_in,
+            s.model.queue_sync_status().short_label(),
+            s.model.queue_sync_conflict_device.clone(),
+            s.model.queue_sync_conflict_track_count,
         )
     };
 
@@ -206,7 +214,10 @@ pub fn render_queue_overlay(
         NowPlayingTab::Artwork => {
             let list_theme = *theme;
             let list_store = store.clone();
-            div()
+            let store_adopt = store.clone();
+            let store_take = store.clone();
+
+            let mut queue_col = div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -216,11 +227,102 @@ pub fn render_queue_overlay(
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.text_secondary)
-                        .child(format!("Playing next ({queue_len} tracks)")),
-                )
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.text_secondary)
+                                .child(format!("Playing next ({queue_len} tracks)")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(999.0))
+                                        .bg(theme.bg_surface)
+                                        .text_size(px(11.0))
+                                        .text_color(if conflict_device.is_some() {
+                                            theme.accent
+                                        } else {
+                                            theme.text_muted
+                                        })
+                                        .child(if logged_in {
+                                            cloud_sync_label
+                                        } else {
+                                            "Local queue".to_string()
+                                        }),
+                                ),
+                        ),
+                );
+
+            if let Some(dev) = conflict_device {
+                let count_txt = if conflict_tracks > 0 {
+                    format!(" ({conflict_tracks} tracks)")
+                } else {
+                    String::new()
+                };
+                queue_col = queue_col.child(
+                    div()
+                        .flex_none()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(theme.bg_surface)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text_primary)
+                                .child(
+                                    Icon::new(IconName::RefreshCw)
+                                        .small()
+                                        .color(theme.accent),
+                                )
+                                .child(format!("Updated on {dev}{count_txt}")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    pill_button("qo-conflict-sync", "Sync now", true, theme)
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            store_adopt.update(cx, |s, cx| {
+                                                s.sync_cloud_queue_now(cx);
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    pill_button("qo-conflict-take", "Take over", false, theme)
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            store_take.update(cx, |s, cx| {
+                                                s.take_over_cloud_queue(cx);
+                                            });
+                                        }),
+                                ),
+                        ),
+                );
+            }
+
+            queue_col
                 .child(
                     uniform_list(
                         "qo-queue-list",

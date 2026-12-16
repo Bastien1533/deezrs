@@ -5,8 +5,8 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deezer_audio::dsp::{EQ_FREQS, EqConfig, EqPreset};
 use deezer_audio::output::AudioDevice;
@@ -21,11 +21,18 @@ use deezer_core::downloader::{
     CancellationToken, DownloadConfig, DownloadEvent, DownloadManager,
 };
 use deezer_core::error::DeezerError;
+use deezer_core::live_ws::{LiveEvent, LiveWsHandle};
 use deezer_core::models::{
     Account, Album, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, Lyrics,
     MediaFormat, Playlist, Podcast, PrepareStreamOptions, SearchResults, Track,
 };
+use deezer_core::pipe::DeezerPipeQueueBackend;
 use deezer_core::queue::{PlayQueue, RepeatMode};
+use deezer_core::queue_sync::{
+    CloudQueueBackend, HydratedQueue, PersistedQueueFile, QueueMutationOutcome, QueueSyncEngine,
+    QueueSyncStatus, RemoteDecision, SyncedQueueSnapshot, hydrate_snapshot,
+    load_local_queue_snapshot, save_local_queue_snapshot,
+};
 use deezer_core::tagger::{RetagFields, refresh_tags_merge, read_isrc};
 use gpui::{AppContext, Context, Entity, Render, Window};
 use tokio::runtime::Handle as TokioHandle;
@@ -477,6 +484,11 @@ pub struct AppModel {
     pub connect_active_device: Option<Device>,
     pub connect_remote_state: Option<ControlState>,
     pub connect_error: Option<String>,
+
+    // Official Deezer Cloud Queue Sync state (`pipe.deezer.com/api` KmpQs*)
+    pub queue_sync: QueueSyncEngine,
+    pub queue_sync_conflict_device: Option<String>,
+    pub queue_sync_conflict_track_count: usize,
 }
 
 impl AppModel {
@@ -492,6 +504,7 @@ impl AppModel {
         let mut queue = PlayQueue::new();
         queue.set_repeat(settings.repeat_mode);
         queue.set_shuffle(settings.shuffle);
+        let cloud_queue_sync = settings.cloud_queue_sync;
 
         Self {
             nav: NavHistory::new(initial_route),
@@ -563,7 +576,76 @@ impl AppModel {
             connect_active_device: None,
             connect_remote_state: None,
             connect_error: None,
+            queue_sync: {
+                let mut qs = QueueSyncEngine::default();
+                if !cloud_queue_sync {
+                    qs.set_status(QueueSyncStatus::Disabled);
+                }
+                qs
+            },
+            queue_sync_conflict_device: None,
+            queue_sync_conflict_track_count: 0,
         }
+    }
+
+    /// True while audio is actively playing or loading a stream.
+    pub fn is_actively_playing(&self) -> bool {
+        matches!(
+            self.playback_state,
+            PlaybackState::Playing | PlaybackState::Loading
+        )
+    }
+
+    /// Current cloud queue synchronisation status.
+    pub fn queue_sync_status(&self) -> &QueueSyncStatus {
+        self.queue_sync.status()
+    }
+
+    /// Apply a hydrated remote or persisted cloud queue without starting playback.
+    pub fn apply_hydrated_queue(&mut self, hydrated: HydratedQueue) {
+        self.flow_active = false;
+        self.flow_refetching = false;
+        self.current_source_label = hydrated.source_label;
+        self.queue.restore_synced(
+            hydrated.items,
+            hydrated.order,
+            Some(hydrated.position),
+            hydrated.repeat,
+            hydrated.shuffle,
+        );
+        self.settings.repeat_mode = hydrated.repeat;
+        self.settings.shuffle = hydrated.shuffle;
+        if let Some(cur) = self.queue.current() {
+            self.duration_ms = cur.duration_ms;
+            self.position_ms = hydrated.progress_ms.min(cur.duration_ms);
+        } else {
+            self.duration_ms = 0;
+            self.position_ms = 0;
+        }
+        self.queue_sync_conflict_device = None;
+        self.queue_sync_conflict_track_count = 0;
+    }
+
+    /// Reconcile an incoming remote cloud queue against local playback state.
+    pub fn reconcile_remote_queue(&mut self, remote: SyncedQueueSnapshot) -> RemoteDecision {
+        let decision = self
+            .queue_sync
+            .reconcile_remote(remote, self.is_actively_playing());
+        match &decision {
+            RemoteDecision::PromptConflict {
+                snapshot,
+                device_name,
+            } => {
+                self.queue_sync_conflict_device = Some(device_name.clone());
+                self.queue_sync_conflict_track_count = snapshot.items.len();
+            }
+            RemoteDecision::AutoAdopt { .. } => {
+                self.queue_sync_conflict_device = None;
+                self.queue_sync_conflict_track_count = 0;
+            }
+            RemoteDecision::Ignore => {}
+        }
+        decision
     }
 
     pub fn theme_mode(&self) -> ThemeMode {
@@ -932,6 +1014,12 @@ enum InboundConnectCmd {
     SetEqBand { band: usize, db: f64 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloudSyncOp {
+    Push,
+    Patch,
+}
+
 /// GPUI entity bridging async Tokio operations and event streams into views.
 pub struct AppStore {
     pub model: AppModel,
@@ -954,6 +1042,16 @@ pub struct AppStore {
     connect_cmd_tx: mpsc::UnboundedSender<InboundConnectCmd>,
     remote_client: Option<RemoteClient>,
     remote_sse_cancel: Option<watch::Sender<bool>>,
+    pipe_backend: Option<Arc<DeezerPipeQueueBackend>>,
+    live_ws: Option<LiveWsHandle>,
+    queue_sync_push_seq: Arc<AtomicU64>,
+    queue_sync_poll_inflight: Arc<AtomicBool>,
+    queue_sync_push_inflight: Arc<AtomicBool>,
+    queue_sync_pending_push: bool,
+    queue_sync_pending_takeover: bool,
+    queue_sync_pending_announce: bool,
+    last_cloud_heartbeat_at: Instant,
+    pending_resume_seek_ms: Option<u64>,
 }
 
 impl AppStore {
@@ -1002,9 +1100,45 @@ impl AppStore {
         model.audio_devices = player.devices().unwrap_or_default();
         model.eq_config = player.eq_config();
 
+        // Restore persisted local queue snapshot (and persistent `localQueueID` + last cloud `version`).
+        let mut initial_resume_seek_ms: Option<u64> = None;
+        let snapshot_path = platform.cache_dir().join("queue_snapshot.json");
+        if let Some(persisted) = load_local_queue_snapshot(&snapshot_path) {
+            let mut qs = QueueSyncEngine::new(
+                Some(persisted.local_queue_id),
+                persisted.last_version,
+            );
+            if !model.settings.cloud_queue_sync {
+                qs.set_status(QueueSyncStatus::Disabled);
+            }
+            model.queue_sync = qs;
+            if !persisted.tracks.is_empty() {
+                model.current_source_label = if persisted.source_label.is_empty() {
+                    "Queue".to_string()
+                } else {
+                    persisted.source_label
+                };
+                model.queue.restore_synced(
+                    persisted.tracks,
+                    Some(persisted.order),
+                    persisted.position,
+                    persisted.repeat,
+                    persisted.shuffle,
+                );
+                if let Some(cur) = model.queue.current() {
+                    model.duration_ms = cur.duration_ms;
+                    let clamped_pos = persisted.progress_ms.min(cur.duration_ms);
+                    model.position_ms = clamped_pos;
+                    if clamped_pos > 1500 {
+                        initial_resume_seek_ms = Some(clamped_pos);
+                    }
+                }
+            }
+        }
+
         let playback_clock = cx.new(|_| PlaybackClock {
-            position_ms: 0,
-            duration_ms: 0,
+            position_ms: model.position_ms,
+            duration_ms: model.duration_ms,
             playback_state: model.playback_state,
         });
         let thumb_dir = platform.cache_dir().join("artwork");
@@ -1042,10 +1176,21 @@ impl AppStore {
             connect_cmd_tx,
             remote_client: None,
             remote_sse_cancel: None,
+            pipe_backend: None,
+            live_ws: None,
+            queue_sync_push_seq: Arc::new(AtomicU64::new(0)),
+            queue_sync_poll_inflight: Arc::new(AtomicBool::new(false)),
+            queue_sync_push_inflight: Arc::new(AtomicBool::new(false)),
+            queue_sync_pending_push: false,
+            queue_sync_pending_takeover: false,
+            queue_sync_pending_announce: false,
+            last_cloud_heartbeat_at: Instant::now(),
+            pending_resume_seek_ms: initial_resume_seek_ms,
         };
 
         store.start_audio_event_loop(cx);
         store.start_artwork_event_loop(cx);
+        store.start_cloud_queue_poll_loop(cx);
         store.scan_local_downloads_async(cx);
 
         cx.spawn(async move |this, cx| {
@@ -1182,12 +1327,26 @@ impl AppStore {
                             }
                             if let Some(track) = next_track {
                                 store.start_track_stream(track, cx);
+                                store.schedule_cloud_queue_sync(
+                                    CloudSyncOp::Patch,
+                                    false,
+                                    true,
+                                    150,
+                                    cx,
+                                );
                             } else if is_finished && store.model.flow_active {
                                 store.maybe_refetch_flow(true, cx);
                             } else {
                                 if is_transitioned {
                                     store.preload_next_track(cx);
                                     store.maybe_refetch_flow(false, cx);
+                                    store.schedule_cloud_queue_sync(
+                                        CloudSyncOp::Patch,
+                                        false,
+                                        true,
+                                        150,
+                                        cx,
+                                    );
                                 }
                                 store.sync_media_controls();
                                 store.sync_clock(cx);
@@ -1408,6 +1567,7 @@ impl AppStore {
                         store.model.account = acc;
                         store.model.auth_error = AuthErrorKind::None;
                         store.model.settings.arl = Some(trimmed);
+                        store.pipe_backend = Some(Arc::new(client.pipe_queue_backend()));
                         store.client = Some(client);
                         store.persist_settings();
                         store.rebuild_downloader(cx);
@@ -1415,6 +1575,10 @@ impl AppStore {
                             store.model.nav.reset_to(Route::Home);
                         }
                         store.load_dashboard(cx);
+                        if store.model.settings.cloud_queue_sync {
+                            store.start_live_ws(cx);
+                            store.pull_cloud_queue_once(false, cx);
+                        }
                     }
                     Ok(Err(err)) => {
                         store.model.auth_error = AppModel::classify_auth_error(&err);
@@ -1435,8 +1599,16 @@ impl AppStore {
 
     pub fn logout(&mut self, cx: &mut Context<Self>) {
         self.stop(cx);
+        self.stop_live_ws();
         self.client = None;
+        self.pipe_backend = None;
         self.downloader = None;
+        self.model.queue_sync.reset_session();
+        if !self.model.settings.cloud_queue_sync {
+            self.model.queue_sync.set_status(QueueSyncStatus::Disabled);
+        }
+        self.model.queue_sync_conflict_device = None;
+        self.model.queue_sync_conflict_track_count = 0;
         self.model.account = Account::default();
         self.model.settings.arl = None;
         self.model.arl_input.clear();
@@ -1651,9 +1823,16 @@ impl AppStore {
         self.model.flow_active = false;
         self.model.flow_refetching = false;
         self.model.current_source_label = source_label.into();
+        self.pending_resume_seek_ms = None;
+        if self.model.queue_sync.pending_remote().is_some() {
+            self.model.queue_sync.take_over_from_pending();
+            self.model.queue_sync_conflict_device = None;
+            self.model.queue_sync_conflict_track_count = 0;
+        }
         if let Some(track) = self.model.queue.replace_all(tracks, start_index).cloned() {
             self.start_track_stream(track, cx);
         }
+        self.schedule_cloud_queue_sync(CloudSyncOp::Push, true, true, 150, cx);
         cx.notify();
     }
 
@@ -1674,6 +1853,7 @@ impl AppStore {
         } else {
             self.preload_next_track(cx);
         }
+        self.schedule_cloud_queue_sync(CloudSyncOp::Push, true, was_empty, 400, cx);
         cx.notify();
     }
 
@@ -1685,6 +1865,7 @@ impl AppStore {
         } else {
             self.preload_next_track(cx);
         }
+        self.schedule_cloud_queue_sync(CloudSyncOp::Push, true, was_empty, 400, cx);
         cx.notify();
     }
 
@@ -1763,6 +1944,7 @@ impl AppStore {
                             } else {
                                 store.preload_next_track(cx);
                             }
+                            store.schedule_cloud_queue_sync(CloudSyncOp::Push, false, false, 600, cx);
                         } else if autoplay_if_exhausted {
                             store.stop(cx);
                             store.model.status_banner =
@@ -1900,11 +2082,17 @@ impl AppStore {
                 self.sync_media_controls();
                 self.sync_clock(cx);
                 self.sync_connect_host(true);
+                if self.model.playback_state == PlaybackState::Paused {
+                    self.schedule_cloud_queue_sync(CloudSyncOp::Patch, false, false, 0, cx);
+                } else if self.model.playback_state == PlaybackState::Playing {
+                    self.schedule_cloud_queue_sync(CloudSyncOp::Patch, true, true, 0, cx);
+                }
                 cx.notify();
             }
             PlaybackState::Stopped | PlaybackState::Errored => {
                 if let Some(cur) = self.model.queue.current().cloned() {
                     self.start_track_stream(cur, cx);
+                    self.schedule_cloud_queue_sync(CloudSyncOp::Patch, true, true, 150, cx);
                 }
             }
             PlaybackState::Loading => {}
@@ -1932,7 +2120,9 @@ impl AppStore {
             return;
         }
         if let Some(track) = self.model.queue.skip_next().cloned() {
+            self.pending_resume_seek_ms = None;
             self.start_track_stream(track, cx);
+            self.schedule_cloud_queue_sync(CloudSyncOp::Patch, true, true, 150, cx);
         } else if self.model.flow_active {
             self.maybe_refetch_flow(true, cx);
         } else {
@@ -1950,7 +2140,9 @@ impl AppStore {
             return;
         }
         if let Some(track) = self.model.queue.prev_track().cloned() {
+            self.pending_resume_seek_ms = None;
             self.start_track_stream(track, cx);
+            self.schedule_cloud_queue_sync(CloudSyncOp::Patch, true, true, 150, cx);
         } else {
             self.seek_ms(0, cx);
         }
@@ -1958,7 +2150,9 @@ impl AppStore {
 
     pub fn jump_queue(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(track) = self.model.queue.jump(index).cloned() {
+            self.pending_resume_seek_ms = None;
             self.start_track_stream(track, cx);
+            self.schedule_cloud_queue_sync(CloudSyncOp::Patch, true, true, 150, cx);
         }
     }
 
@@ -1967,6 +2161,7 @@ impl AppStore {
         self.model.queue.remove(index);
         if cur_idx == Some(index) {
             if let Some(next_cur) = self.model.queue.current().cloned() {
+                self.pending_resume_seek_ms = None;
                 self.start_track_stream(next_cur, cx);
             } else {
                 self.stop(cx);
@@ -1975,11 +2170,13 @@ impl AppStore {
             self.preload_next_track(cx);
             cx.notify();
         }
+        self.schedule_cloud_queue_sync(CloudSyncOp::Push, true, cur_idx == Some(index), 400, cx);
     }
 
     pub fn move_queue_item(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         if self.model.queue.move_item(from, to) {
             self.preload_next_track(cx);
+            self.schedule_cloud_queue_sync(CloudSyncOp::Push, true, false, 400, cx);
             cx.notify();
         }
     }
@@ -1995,6 +2192,7 @@ impl AppStore {
         self.sync_media_controls();
         self.sync_clock(cx);
         self.sync_connect_host(true);
+        self.schedule_cloud_queue_sync(CloudSyncOp::Patch, false, false, 400, cx);
         cx.notify();
     }
 
@@ -2029,6 +2227,7 @@ impl AppStore {
         self.persist_settings();
         self.preload_next_track(cx);
         self.sync_connect_host(true);
+        self.schedule_cloud_queue_sync(CloudSyncOp::Patch, true, false, 300, cx);
         cx.notify();
     }
 
@@ -2042,6 +2241,7 @@ impl AppStore {
         self.sync_media_controls();
         self.preload_next_track(cx);
         self.sync_connect_host(true);
+        self.schedule_cloud_queue_sync(CloudSyncOp::Push, true, false, 400, cx);
         cx.notify();
     }
 
@@ -2125,8 +2325,9 @@ impl AppStore {
 
     fn start_track_stream(&mut self, track: Track, cx: &mut Context<Self>) {
         let seq = self.play_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let resume_seek_ms = self.pending_resume_seek_ms.take();
         self.model.playback_state = PlaybackState::Loading;
-        self.model.position_ms = 0;
+        self.model.position_ms = resume_seek_ms.unwrap_or(0);
         self.model.duration_ms = track.duration_ms;
         self.model.current_lyrics = None;
         self.model.record_recently_played(&track);
@@ -2142,12 +2343,22 @@ impl AppStore {
         let bitrate_fallback = self.model.settings.bitrate_fallback;
         let play_seq = self.play_seq.clone();
         let tid = track.id.clone();
+        let next_tid = self.model.queue.peek_next().map(|t| t.id.clone());
+        let is_shuffle = self.model.queue.is_shuffled();
         let dur_ms = track.duration_ms;
+        let report_listen = self.model.settings.cloud_queue_sync && !tid.starts_with("local:");
         let handle = self.tokio.clone();
 
         cx.spawn(async move |this, cx| {
             let resolved = handle
                 .spawn(async move {
+                    if report_listen && let Some(ref c) = client {
+                        let c_log = c.clone();
+                        let tid_log = tid.clone();
+                        tokio::spawn(async move {
+                            let _ = c_log.log_listen_next_media(&tid_log).await;
+                        });
+                    }
                     let opts = PrepareStreamOptions {
                         quality: Some(quality),
                         bitrate_fallback,
@@ -2155,13 +2366,34 @@ impl AppStore {
                         allow_preview_fallback: true,
                         isrc_hint: None,
                     };
-                    if let Some(c) = client {
+                    let res = if let Some(ref c) = client {
                         c.prepare_stream_cached(&tid, cache.as_ref(), &opts).await
                     } else if let Ok(c) = DeezerClient::new("") {
                         c.prepare_stream_cached(&tid, cache.as_ref(), &opts).await
                     } else {
                         Err(DeezerError::NotLoggedIn)
+                    };
+                    if report_listen
+                        && let Ok(ref plan) = res
+                        && !plan.preview
+                        && let Some(ref c) = client
+                    {
+                        let c_log = c.clone();
+                        let tid_log = tid.clone();
+                        let fmt_log = plan.format.clone();
+                        let next_log = next_tid.clone();
+                        tokio::spawn(async move {
+                            let _ = c_log
+                                .log_listen_stream(
+                                    &tid_log,
+                                    &fmt_log,
+                                    is_shuffle,
+                                    next_log.as_deref(),
+                                )
+                                .await;
+                        });
                     }
+                    res
                 })
                 .await;
 
@@ -2191,6 +2423,14 @@ impl AppStore {
                             store.model.playback_state = PlaybackState::Errored;
                             store.model.status_banner = Some(e.to_string());
                         } else {
+                            if let Some(seek_ms) = resume_seek_ms
+                                && seek_ms > 1500
+                                && seek_ms < effective_dur.saturating_sub(2000)
+                            {
+                                player.seek_ms(seek_ms);
+                                store.model.position_ms = seek_ms;
+                                store.sync_clock(cx);
+                            }
                             store.preload_next_track(cx);
                         }
                     }
@@ -2417,6 +2657,646 @@ impl AppStore {
             });
         })
         .detach();
+    }
+
+    // -------------------------------------------------------------------------
+    // Official Deezer Cloud Queue Sync (`pipe.deezer.com/api` + `live.deezer.com` WS)
+    // -------------------------------------------------------------------------
+
+    fn start_live_ws(&mut self, cx: &mut Context<Self>) {
+        self.stop_live_ws();
+        if !self.model.settings.cloud_queue_sync {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let (handle, mut rx) = {
+            let _guard = self.tokio.enter();
+            LiveWsHandle::start(client)
+        };
+        self.live_ws = Some(handle);
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                match rx.recv().await {
+                    Ok(LiveEvent::RemotePlaybackStarted { track_id, .. }) => {
+                        let res = this.update(cx, |store, cx| {
+                            if !store.model.settings.cloud_queue_sync
+                                || store.model.connect_active_device.is_some()
+                            {
+                                return;
+                            }
+                            tracing::info!(
+                                track_id = %track_id,
+                                "live.deezer.com WS signaled remote playback; stopping and pulling queue"
+                            );
+                            if store.model.is_actively_playing()
+                                || store.model.playback_state == PlaybackState::Paused
+                            {
+                                store.play_seq.fetch_add(1, Ordering::AcqRel);
+                                store.player.stop();
+                                store.model.playback_state = PlaybackState::Stopped;
+                                store.model.status_banner = Some(
+                                    "Playback stopped — another Deezer client started playing"
+                                        .to_string(),
+                                );
+                                store.sync_media_controls();
+                                store.sync_clock(cx);
+                                store.sync_connect_host(true);
+                                cx.notify();
+                            }
+                            store.pull_cloud_queue_once(false, cx);
+                        });
+                        if res.is_err() {
+                            break;
+                        }
+                        // Follow-up pull 450 ms later in case the remote client's `KmpQsPushQueueState`
+                        // committed right after its `STREAM` WebSocket broadcast.
+                        cx.background_executor()
+                            .timer(Duration::from_millis(450))
+                            .await;
+                        if this
+                            .update(cx, |store, cx| store.pull_cloud_queue_once(false, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(LiveEvent::QueueStateUpdated { new_cloud_id, .. }) => {
+                        let res = this.update(cx, |store, cx| {
+                            if !store.model.settings.cloud_queue_sync
+                                || store.model.connect_active_device.is_some()
+                            {
+                                return;
+                            }
+                            if store.model.queue_sync.last_version() == Some(new_cloud_id.as_str()) {
+                                return;
+                            }
+                            tracing::info!(
+                                new_cloud_id = %new_cloud_id,
+                                "live.deezer.com QueueSynchronizer signaled update; pulling queue"
+                            );
+                            store.pull_cloud_queue_once(false, cx);
+                        });
+                        if res.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(LiveEvent::Connected | LiveEvent::Disconnected) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn stop_live_ws(&mut self) {
+        if let Some(ws) = self.live_ws.take() {
+            ws.shutdown();
+        }
+    }
+
+    fn start_cloud_queue_poll_loop(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let sleep_dur = match this.read_with(cx, |store, _| {
+                    if !store.model.settings.cloud_queue_sync
+                        || store.pipe_backend.is_none()
+                        || store.model.connect_active_device.is_some()
+                    {
+                        Duration::from_secs(5)
+                    } else if store.model.is_actively_playing() {
+                        Duration::from_secs(4)
+                    } else {
+                        Duration::from_millis(2500)
+                    }
+                }) {
+                    Ok(d) => d,
+                    Err(_) => break,
+                };
+
+                cx.background_executor().timer(sleep_dur).await;
+
+                let res = this.update(cx, |store, cx| {
+                    if !store.model.settings.cloud_queue_sync
+                        || store.pipe_backend.is_none()
+                        || store.model.connect_active_device.is_some()
+                    {
+                        return;
+                    }
+                    // Send a lightweight progress heartbeat every ~15s while playing (if no pending conflict).
+                    if store.model.is_actively_playing()
+                        && store.model.queue_sync.pending_remote().is_none()
+                        && !store.model.queue.is_empty()
+                        && store.last_cloud_heartbeat_at.elapsed() >= Duration::from_secs(15)
+                    {
+                        store.last_cloud_heartbeat_at = Instant::now();
+                        store.schedule_cloud_queue_sync(CloudSyncOp::Patch, false, false, 0, cx);
+                        return;
+                    }
+                    store.pull_cloud_queue_once(false, cx);
+                });
+                if res.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn persist_local_queue_snapshot(&self) {
+        let path = self.platform.cache_dir().join("queue_snapshot.json");
+        let snapshot = PersistedQueueFile::from_queue(
+            self.model.queue_sync.local_queue_id().to_string(),
+            self.model.queue_sync.last_version().map(ToOwned::to_owned),
+            &self.model.queue,
+            self.model.position_ms,
+            self.model.current_source_label.clone(),
+        );
+        self.tokio.spawn(async move {
+            if let Err(e) = save_local_queue_snapshot(&path, &snapshot) {
+                tracing::debug!(error = %e, "failed to save local queue snapshot");
+            }
+        });
+    }
+
+    /// Toggle official Deezer cloud queue synchronisation in Settings.
+    pub fn toggle_cloud_queue_sync(&mut self, cx: &mut Context<Self>) {
+        self.model.settings.cloud_queue_sync = !self.model.settings.cloud_queue_sync;
+        self.persist_settings();
+        if self.model.settings.cloud_queue_sync {
+            self.model.queue_sync.set_status(QueueSyncStatus::Idle);
+            self.start_live_ws(cx);
+            self.pull_cloud_queue_once(false, cx);
+        } else {
+            self.stop_live_ws();
+            self.model.queue_sync.set_status(QueueSyncStatus::Disabled);
+            self.model.queue_sync_conflict_device = None;
+            self.model.queue_sync_conflict_track_count = 0;
+        }
+        cx.notify();
+    }
+
+    /// Fetch `me.lastKnownQueueState` (`KmpQsQueueState`) from `pipe.deezer.com/api`.
+    pub fn pull_cloud_queue_once(&mut self, force_adopt: bool, cx: &mut Context<Self>) {
+        if !self.model.settings.cloud_queue_sync && !force_adopt {
+            return;
+        }
+        if self.model.connect_active_device.is_some() {
+            return;
+        }
+        let Some(backend) = self.pipe_backend.clone() else {
+            return;
+        };
+        if !force_adopt && self.queue_sync_push_inflight.load(Ordering::Acquire) {
+            return;
+        }
+        if self
+            .queue_sync_poll_inflight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+
+        if force_adopt {
+            self.model.queue_sync.set_status(QueueSyncStatus::Syncing);
+            cx.notify();
+        }
+
+        let inflight = self.queue_sync_poll_inflight.clone();
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { backend.fetch_queue_state().await })
+                .await;
+            inflight.store(false, Ordering::Release);
+
+            let _ = this.update(cx, |store, cx| match res {
+                Ok(Ok(Some(remote))) => {
+                    store.handle_remote_queue_snapshot(remote, force_adopt, cx);
+                }
+                Ok(Ok(None)) => {
+                    if force_adopt {
+                        store.model.queue_sync.set_status(QueueSyncStatus::Idle);
+                        store.model.status_banner =
+                            Some("No cloud queue found on your Deezer account yet.".to_string());
+                        cx.notify();
+                    }
+                }
+                Ok(Err(err)) => {
+                    store.handle_cloud_sync_error(&err, force_adopt);
+                    cx.notify();
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "cloud queue poll join error");
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn schedule_cloud_queue_sync(
+        &mut self,
+        op: CloudSyncOp,
+        force_takeover: bool,
+        announce_live: bool,
+        debounce_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        // Always persist local queue snapshot for offline/restart recovery.
+        self.persist_local_queue_snapshot();
+
+        if !self.model.settings.cloud_queue_sync || self.model.connect_active_device.is_some() {
+            return;
+        }
+        if self.pipe_backend.is_none() || self.model.queue.is_empty() {
+            return;
+        }
+        // Do not overwrite another device's pending conflict silently unless the user explicitly acts.
+        if !force_takeover && op == CloudSyncOp::Patch && self.model.queue_sync.pending_remote().is_some() {
+            return;
+        }
+
+        // Sticky flags ensure a rapid Patch never downgrades a pending Push or drops takeover/live announce.
+        if op == CloudSyncOp::Push {
+            self.queue_sync_pending_push = true;
+        }
+        if force_takeover {
+            self.queue_sync_pending_takeover = true;
+        }
+        if announce_live {
+            self.queue_sync_pending_announce = true;
+        }
+
+        let seq = self.queue_sync_push_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let seq_ref = self.queue_sync_push_seq.clone();
+        cx.spawn(async move |this, cx| {
+            if debounce_ms > 0 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(debounce_ms))
+                    .await;
+            }
+            if seq_ref.load(Ordering::Acquire) != seq {
+                return;
+            }
+            let _ = this.update(cx, |store, cx| {
+                let effective_op = if store.queue_sync_pending_push {
+                    CloudSyncOp::Push
+                } else {
+                    op
+                };
+                let effective_takeover = store.queue_sync_pending_takeover || force_takeover;
+                let effective_announce = store.queue_sync_pending_announce || announce_live;
+                store.queue_sync_pending_push = false;
+                store.queue_sync_pending_takeover = false;
+                store.queue_sync_pending_announce = false;
+                store.execute_cloud_queue_sync(
+                    effective_op,
+                    effective_takeover,
+                    effective_announce,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn execute_cloud_queue_sync(
+        &mut self,
+        op: CloudSyncOp,
+        force_takeover: bool,
+        announce_live: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backend) = self.pipe_backend.clone() else {
+            return;
+        };
+        if !self.model.settings.cloud_queue_sync || self.model.connect_active_device.is_some() {
+            return;
+        }
+        let ctx_type = if self.model.flow_active {
+            "flow"
+        } else {
+            "dynamic_page_track"
+        };
+        let ctx_id = self
+            .model
+            .queue
+            .current()
+            .map(|t| t.id.as_str())
+            .unwrap_or("0");
+        let Some(snapshot) = self.model.queue_sync.snapshot_from_queue(
+            &self.model.queue,
+            self.model.position_ms,
+            ctx_type,
+            ctx_id,
+        ) else {
+            return;
+        };
+
+        let fingerprint = snapshot.content_fingerprint();
+        let prev_ver = self.model.queue_sync.last_version().map(ToOwned::to_owned);
+        self.last_cloud_heartbeat_at = Instant::now();
+        self.queue_sync_push_inflight.store(true, Ordering::Release);
+        self.model.queue_sync.set_status(QueueSyncStatus::Syncing);
+        cx.notify();
+
+        let push_inflight = self.queue_sync_push_inflight.clone();
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move {
+                    let mut used_prev = prev_ver.clone();
+                    let first = match (op, prev_ver.as_deref()) {
+                        (CloudSyncOp::Patch, Some(ver)) => {
+                            backend.patch_queue_state(&snapshot, ver).await
+                        }
+                        _ => {
+                            backend
+                                .push_queue_state(&snapshot, prev_ver.as_deref())
+                                .await
+                        }
+                    };
+                    // When the user explicitly initiates playback/skip/queue edit in `deezrs`
+                    // and hits a stale `previousVersion` conflict (or BadRequest on Patch),
+                    // retry with a full Push using the server's latest version to take ownership.
+                    let outcome = match first {
+                        Ok(QueueMutationOutcome::Conflict(remote)) if force_takeover => {
+                            tracing::info!(
+                                remote_ver = ?remote.version,
+                                "cloud queue takeover retry after conflict"
+                            );
+                            used_prev = remote.version.clone();
+                            backend
+                                .push_queue_state(&snapshot, remote.version.as_deref())
+                                .await
+                        }
+                        Ok(QueueMutationOutcome::BadRequest) if force_takeover => {
+                            tracing::info!("cloud queue fetching latest version after BadRequest");
+                            let latest_ver = backend
+                                .fetch_queue_state()
+                                .await
+                                .ok()
+                                .flatten()
+                                .and_then(|s| s.version);
+                            used_prev = latest_ver.clone();
+                            let retry = backend
+                                .push_queue_state(&snapshot, latest_ver.as_deref())
+                                .await;
+                            match retry {
+                                Ok(QueueMutationOutcome::Conflict(remote)) => {
+                                    used_prev = remote.version.clone();
+                                    backend
+                                        .push_queue_state(&snapshot, remote.version.as_deref())
+                                        .await
+                                }
+                                other => other,
+                            }
+                        }
+                        other => other,
+                    };
+                    (used_prev, outcome)
+                })
+                .await;
+            push_inflight.store(false, Ordering::Release);
+
+            let _ = this.update(cx, |store, cx| match res {
+                Ok((used_prev, Ok(QueueMutationOutcome::Accepted { version, .. }))) => {
+                    tracing::info!(
+                        op = ?op,
+                        version = %version,
+                        pos = store.model.queue.current_index().unwrap_or(0),
+                        "cloud queue sync accepted"
+                    );
+                    store
+                        .model
+                        .queue_sync
+                        .record_push_accepted(version.clone(), fingerprint);
+                    store.model.queue_sync_conflict_device = None;
+                    store.model.queue_sync_conflict_track_count = 0;
+                    store.persist_local_queue_snapshot();
+                    // Notify all official Deezer clients on `{uid}_{uid}_QueueSynchronizer`
+                    // (`QSReliveMessageV1`) so paused Web/Desktop/Mobile clients pull immediately
+                    // on every skip, seek, pause, and queue edit!
+                    if let Some(ref ws) = store.live_ws {
+                        ws.announce_queue_sync(used_prev, version);
+                        // Also broadcast `LIMITATION PLAY` on `{uid}_{uid}_STREAM` when
+                        // starting/switching playback so actively playing clients pause right away.
+                        if announce_live && let Some(cur) = store.model.queue.current() {
+                            ws.announce_play(cur.id.clone());
+                        }
+                    }
+                    cx.notify();
+                }
+                Ok((_, Ok(QueueMutationOutcome::Conflict(remote)))) => {
+                    tracing::info!(
+                        remote_ver = ?remote.version,
+                        remote_pos = remote.position,
+                        "cloud queue sync conflict received"
+                    );
+                    store.handle_remote_queue_snapshot(*remote, false, cx);
+                }
+                Ok((_, Ok(QueueMutationOutcome::BadRequest))) => {
+                    tracing::warn!("cloud queue sync returned isBadRequest");
+                    store.model.queue_sync.set_last_version(None);
+                    store.model.queue_sync.set_status(QueueSyncStatus::Idle);
+                    cx.notify();
+                }
+                Ok((_, Err(err))) => {
+                    store.handle_cloud_sync_error(&err, false);
+                    cx.notify();
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "cloud queue sync join error");
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn handle_remote_queue_snapshot(
+        &mut self,
+        remote: SyncedQueueSnapshot,
+        force_adopt: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if force_adopt {
+            let fp = remote.content_fingerprint();
+            if let Some(ref v) = remote.version {
+                self.model.queue_sync.record_push_accepted(v.clone(), fp);
+            }
+            self.model.queue_sync_conflict_device = None;
+            self.model.queue_sync_conflict_track_count = 0;
+            let resume = self.model.is_actively_playing();
+            self.hydrate_and_apply_remote_queue(remote, resume, cx);
+            return;
+        }
+
+        match self.model.reconcile_remote_queue(remote) {
+            RemoteDecision::Ignore => {}
+            RemoteDecision::AutoAdopt {
+                snapshot,
+                device_name,
+                stop_playback,
+            } => {
+                tracing::info!(
+                    device = %device_name,
+                    stop_playback,
+                    remote_pos = snapshot.position,
+                    "auto-adopting remote Deezer cloud queue"
+                );
+                if stop_playback {
+                    // Official Deezer behavior: immediately halt local playback when another
+                    // client takes ownership, and mirror the remote queue & cursor.
+                    self.play_seq.fetch_add(1, Ordering::AcqRel);
+                    self.player.stop();
+                    self.model.playback_state = PlaybackState::Stopped;
+                    self.model.status_banner = Some(format!(
+                        "Playback stopped — synced with {device_name}"
+                    ));
+                    self.sync_media_controls();
+                    self.sync_clock(cx);
+                    self.sync_connect_host(true);
+                    cx.notify();
+                }
+                self.hydrate_and_apply_remote_queue(*snapshot, false, cx);
+            }
+            RemoteDecision::PromptConflict { .. } => {
+                cx.notify();
+            }
+        }
+    }
+
+    fn hydrate_and_apply_remote_queue(
+        &mut self,
+        remote: SyncedQueueSnapshot,
+        resume_playback: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let ids = remote.all_track_ids();
+        if ids.is_empty() {
+            return;
+        }
+
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.tracks_by_ids_map(&ids).await })
+                .await;
+
+            let _ = this.update(cx, |store, cx| {
+                let Ok(Ok(by_id)) = res else {
+                    if let Ok(Err(err)) = res {
+                        store.handle_cloud_sync_error(&err, resume_playback);
+                        cx.notify();
+                    }
+                    return;
+                };
+
+                if let Some(hydrated) = hydrate_snapshot(&remote, &by_id) {
+                    let seek_ms = hydrated.progress_ms;
+                    if !resume_playback
+                        && store.model.playback_state != PlaybackState::Stopped
+                    {
+                        // Stop any buffered audio so pressing Play streams the newly adopted track.
+                        store.play_seq.fetch_add(1, Ordering::AcqRel);
+                        store.player.stop();
+                        store.model.playback_state = PlaybackState::Stopped;
+                    }
+                    store.model.apply_hydrated_queue(hydrated);
+                    if seek_ms > 1500 {
+                        store.pending_resume_seek_ms = Some(seek_ms);
+                    } else {
+                        store.pending_resume_seek_ms = None;
+                    }
+                    store.persist_local_queue_snapshot();
+                    store.sync_media_controls();
+                    store.sync_clock(cx);
+                    store.sync_connect_host(true);
+
+                    if resume_playback && let Some(cur) = store.model.queue.current().cloned() {
+                        store.start_track_stream(cur, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// User clicked **"Sync now"** (on the conflict banner, Queue overlay, or Settings):
+    /// adopts the pending remote queue (switching playback if currently playing) or pulls fresh state.
+    pub fn sync_cloud_queue_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(remote) = self.model.queue_sync.accept_pending_remote() {
+            self.model.queue_sync_conflict_device = None;
+            self.model.queue_sync_conflict_track_count = 0;
+            let resume = self.model.is_actively_playing();
+            self.hydrate_and_apply_remote_queue(remote, resume, cx);
+            cx.notify();
+        } else {
+            self.pull_cloud_queue_once(true, cx);
+        }
+    }
+
+    /// User clicked **"Take over"** on the conflict banner (or **"Push queue"**):
+    /// adopts the remote `version` as `previousVersion` and immediately pushes `deezrs`'s
+    /// local queue to `pipe.deezer.com/api` so `deezrs` becomes the active cloud owner.
+    pub fn take_over_cloud_queue(&mut self, cx: &mut Context<Self>) {
+        self.model.queue_sync.take_over_from_pending();
+        self.model.queue_sync_conflict_device = None;
+        self.model.queue_sync_conflict_track_count = 0;
+        self.execute_cloud_queue_sync(CloudSyncOp::Push, true, true, cx);
+    }
+
+    /// Explicitly push the current local queue to Deezer cloud (even without a pending conflict).
+    pub fn push_cloud_queue_now(&mut self, cx: &mut Context<Self>) {
+        if self.model.queue.is_empty() {
+            return;
+        }
+        if self.model.queue_sync.pending_remote().is_some() {
+            self.take_over_cloud_queue(cx);
+        } else {
+            self.execute_cloud_queue_sync(
+                CloudSyncOp::Push,
+                true,
+                self.model.is_actively_playing(),
+                cx,
+            );
+        }
+    }
+
+    /// Dismiss the remote conflict banner without adopting or pushing.
+    pub fn dismiss_cloud_queue_conflict(&mut self, cx: &mut Context<Self>) {
+        self.model.queue_sync_conflict_device = None;
+        self.model.queue_sync_conflict_track_count = 0;
+        cx.notify();
+    }
+
+    fn handle_cloud_sync_error(&mut self, err: &DeezerError, user_triggered: bool) {
+        if err.is_no_network() {
+            self.model
+                .queue_sync
+                .set_status(QueueSyncStatus::Error("Offline".to_string()));
+        } else if err.is_arl_expired() {
+            self.model
+                .queue_sync
+                .set_status(QueueSyncStatus::Unavailable("Re-login required".to_string()));
+        } else {
+            let msg = err.to_string();
+            tracing::debug!(error = %msg, "cloud queue sync error");
+            self.model
+                .queue_sync
+                .set_status(QueueSyncStatus::Unavailable(msg.clone()));
+            if user_triggered {
+                self.model.status_banner = Some(format!("Cloud queue sync: {msg}"));
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

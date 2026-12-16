@@ -44,6 +44,7 @@ pub struct DesktopConfig {
     pub connect_auth_mode: String,
     pub connect_port: u16,
     pub connect_token: String,
+    pub cloud_queue_sync: bool,
     pub window_width: f32,
     pub window_height: f32,
 }
@@ -82,6 +83,7 @@ impl Default for DesktopConfig {
             connect_auth_mode: ui.connect_auth_mode,
             connect_port: ui.connect_port,
             connect_token: ui.connect_token,
+            cloud_queue_sync: ui.cloud_queue_sync,
             window_width: 1280.0,
             window_height: 820.0,
         }
@@ -133,6 +135,7 @@ impl DesktopConfig {
             connect_auth_mode: self.connect_auth_mode.clone(),
             connect_port: self.connect_port,
             connect_token: self.connect_token.clone(),
+            cloud_queue_sync: self.cloud_queue_sync,
         }
     }
 
@@ -167,6 +170,7 @@ impl DesktopConfig {
         self.connect_auth_mode = ui.connect_auth_mode.clone();
         self.connect_port = ui.connect_port;
         self.connect_token = ui.connect_token.clone();
+        self.cloud_queue_sync = ui.cloud_queue_sync;
     }
 }
 
@@ -357,6 +361,7 @@ mod tests {
         settings.connect_host_enabled = true;
         settings.connect_auth_mode = "session".to_string();
         settings.connect_port = 7699;
+        settings.cloud_queue_sync = false;
         plat.save_settings(&settings).expect("save settings");
 
         let reloaded = plat.load_settings();
@@ -368,6 +373,7 @@ mod tests {
         assert!(reloaded.connect_host_enabled);
         assert_eq!(reloaded.connect_auth_mode, "session");
         assert_eq!(reloaded.connect_port, 7699);
+        assert!(!reloaded.cloud_queue_sync);
 
         #[cfg(unix)]
         {

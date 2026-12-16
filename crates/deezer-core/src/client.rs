@@ -7,8 +7,8 @@
 //! resolution defaulting to `MP3_320` with `MP3_128`/`FLAC`/`FLAC_24`,
 //! `FALLBACK` hops, ISRC substitution, and 30-second preview fallback.
 
-use std::collections::HashSet;
-use std::sync::RwLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::header::{CONTENT_TYPE, COOKIE, SET_COOKIE, USER_AGENT};
@@ -29,10 +29,14 @@ use crate::models::{
 pub const DEFAULT_GW_URL: &str = "https://www.deezer.com/ajax/gw-light.php";
 pub const DEFAULT_MEDIA_URL: &str = "https://media.deezer.com/v1/get_url";
 pub const DEFAULT_REST_URL: &str = "https://api.deezer.com";
+pub const DEFAULT_AUTH_URL: &str = "https://auth.deezer.com/login/arl?jo=p&rto=c&i=c";
+pub const DEFAULT_PIPE_URL: &str = "https://pipe.deezer.com/api";
+pub const DEFAULT_LIVE_WS_URL: &str = "wss://live.deezer.com/ws/";
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 OpenDeezer/0.1";
 
 const ALBUM_PAGE_SIZE: usize = 100;
 const GW_PAGE_SIZE: usize = 200;
+const SONG_LIST_BATCH_SIZE: usize = 100;
 const PLAYLIST_PAGE_SIZE: usize = 100;
 const FAVORITE_ARTISTS_PAGE_SIZE: usize = 500;
 const MAX_TRACKS: usize = 5000;
@@ -44,6 +48,9 @@ pub struct DeezerEndpoints {
     pub gw_url: String,
     pub media_url: String,
     pub rest_url: String,
+    pub auth_url: String,
+    pub pipe_url: String,
+    pub live_ws_url: String,
 }
 
 impl Default for DeezerEndpoints {
@@ -52,6 +59,9 @@ impl Default for DeezerEndpoints {
             gw_url: DEFAULT_GW_URL.to_string(),
             media_url: DEFAULT_MEDIA_URL.to_string(),
             rest_url: DEFAULT_REST_URL.to_string(),
+            auth_url: DEFAULT_AUTH_URL.to_string(),
+            pipe_url: DEFAULT_PIPE_URL.to_string(),
+            live_ws_url: DEFAULT_LIVE_WS_URL.to_string(),
         }
     }
 }
@@ -60,6 +70,7 @@ impl Default for DeezerEndpoints {
 struct Session {
     sid: String,
     api_token: String,
+    user_token: String,
     license_token: String,
     user_id: String,
     user_name: String,
@@ -120,6 +131,37 @@ impl DeezerClient {
     /// Expose the shared `reqwest::Client` (rustls-tls) for CDN/artwork transfers.
     pub fn http_client(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// Configured endpoint URLs (GW, Media, REST, Auth, Pipe GraphQL).
+    pub fn endpoints(&self) -> &DeezerEndpoints {
+        &self.endpoints
+    }
+
+    /// Current session Cookie header (`arl=...` plus `sid=...` when logged in).
+    /// Used internally by `DeezerPipeQueueBackend` to exchange ARL for a Pipe JWT.
+    pub(crate) fn auth_cookie_header(&self) -> String {
+        let sid = self.session.read().expect("session lock poisoned").sid.clone();
+        self.session_cookie(&sid)
+    }
+
+    /// True if an ARL cookie token was provided to this client.
+    pub(crate) fn has_arl(&self) -> bool {
+        !self.arl.is_empty()
+    }
+
+    /// `USER_TOKEN` returned by `deezer.getUserData` (used for `wss://live.deezer.com/ws/{USER_TOKEN}`).
+    pub(crate) fn user_token(&self) -> String {
+        self.session
+            .read()
+            .expect("session lock poisoned")
+            .user_token
+            .clone()
+    }
+
+    /// Construct a [`crate::pipe::DeezerPipeQueueBackend`] bound to this client's session.
+    pub fn pipe_queue_backend(self: &Arc<Self>) -> crate::pipe::DeezerPipeQueueBackend {
+        crate::pipe::DeezerPipeQueueBackend::new(Arc::clone(self))
     }
 
     /// Fetch raw bytes (e.g., cover artwork) over the shared pure-Rust `rustls` client.
@@ -405,6 +447,7 @@ impl DeezerClient {
 
         let results = val.get("results").unwrap_or(&Value::Null);
         let api_token = value_to_string(results.get("checkForm"));
+        let user_token = value_to_string(results.get("USER_TOKEN"));
         let user = results.get("USER").unwrap_or(&Value::Null);
         let user_id = value_to_string(user.get("USER_ID"));
 
@@ -459,6 +502,7 @@ impl DeezerClient {
         Ok(Session {
             sid,
             api_token,
+            user_token,
             license_token,
             user_id,
             user_name,
@@ -758,6 +802,48 @@ impl DeezerClient {
             )));
         }
         Ok(t)
+    }
+
+    /// Batch-hydrate track metadata via `gw song.getListData` (chunked by 100 IDs).
+    ///
+    /// Returns a map keyed by track ID (`SNG_ID`). Missing/unavailable tracks are omitted
+    /// without failing the entire batch so cloud-synced queues remain resilient.
+    pub async fn tracks_by_ids_map(&self, ids: &[String]) -> Result<HashMap<String, Track>> {
+        if !self.is_logged_in() {
+            return Err(DeezerError::NotLoggedIn);
+        }
+        let mut unique: Vec<String> = Vec::with_capacity(ids.len());
+        let mut seen = HashSet::new();
+        for id in ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                unique.push(trimmed.to_string());
+            }
+        }
+        let mut by_id = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(SONG_LIST_BATCH_SIZE) {
+            let v = self
+                .gw("song.getListData", &json!({ "sng_ids": chunk }))
+                .await?;
+            for track in parse_gw_track_list(&v) {
+                if !track.id.is_empty() {
+                    by_id.insert(track.id.clone(), track);
+                }
+            }
+        }
+        Ok(by_id)
+    }
+
+    /// Batch-hydrate track metadata preserving the caller's exact order (including duplicates).
+    pub async fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<Track>> {
+        let by_id = self.tracks_by_ids_map(ids).await?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(t) = by_id.get(id.trim()) {
+                out.push(t.clone());
+            }
+        }
+        Ok(out)
     }
 
     /// Single track metadata via public REST `/track/{id}` (no auth required).
@@ -1334,6 +1420,85 @@ impl DeezerClient {
     pub async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
         self.gw("playlist.delete", &json!({ "playlist_id": playlist_id }))
             .await?;
+        Ok(())
+    }
+
+    /// Notify Deezer's gateway that this client is starting playback of `track_id`
+    /// (`gw log.listen` payload observed in official Deezer clients).
+    pub async fn log_listen_next_media(&self, track_id: &str) -> Result<()> {
+        if !self.is_logged_in() || track_id.trim().is_empty() {
+            return Ok(());
+        }
+        self.gw(
+            "log.listen",
+            &json!({
+                "next_media": {
+                    "media": {
+                        "id": track_id,
+                        "type": "song"
+                    }
+                }
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Report an active track stream start/transition to `gw log.listen` using the
+    /// exact `params` + `stream_id` envelope sent by official Deezer clients.
+    pub async fn log_listen_stream(
+        &self,
+        track_id: &str,
+        format: &MediaFormat,
+        is_shuffle: bool,
+        next_track_id: Option<&str>,
+    ) -> Result<()> {
+        if !self.is_logged_in() || track_id.trim().is_empty() {
+            return Ok(());
+        }
+        let now = crate::queue_sync::unix_now_secs();
+        let stream_id = crate::queue_sync::new_uuid_v4();
+        let mut body = json!({
+            "params": {
+                "media": {
+                    "id": track_id,
+                    "type": "song",
+                    "format": format.as_deezer_str(),
+                },
+                "type": 0,
+                "stat": {
+                    "seek": 0,
+                    "pause": 0,
+                    "sync": 0,
+                    "next": true,
+                },
+                "lt": 1,
+                "ctxt": {
+                    "t": "dynamic_page_track",
+                    "id": track_id,
+                    "c": "",
+                },
+                "payload": {},
+                "dev": {
+                    "v": "10020261215142743",
+                    "t": 0,
+                },
+                "ls": [],
+                "ts_listen": now,
+                "timestamp": now,
+                "is_shuffle": is_shuffle,
+                "stream_id": stream_id,
+            }
+        });
+        if let Some(next_id) = next_track_id.filter(|s| !s.trim().is_empty() && !s.starts_with("local:")) {
+            body["next_media"] = json!({
+                "media": {
+                    "id": next_id,
+                    "type": "song",
+                }
+            });
+        }
+        self.gw("log.listen", &body).await?;
         Ok(())
     }
 

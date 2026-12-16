@@ -826,3 +826,89 @@ fn theme_presets_support_official_and_rust_light_dark() {
     assert_eq!(model.theme_mode(), ThemeMode::Light);
     assert!(!model.settings.dark_mode);
 }
+
+#[test]
+fn app_model_cloud_queue_reconcile_auto_adopts_paused_and_prompts_when_playing() {
+    use deezer_audio::player::PlaybackState;
+    use deezer_core::queue::RepeatMode;
+    use deezer_core::queue_sync::{
+        DEFAULT_QUEUE_CONFIGURATION, HydratedQueue, RemoteDecision, SyncedQueueItem,
+        SyncedQueueSnapshot,
+    };
+
+    let mut model = AppModel::new(UiSettings::default(), Route::Home);
+    assert!(model.settings.cloud_queue_sync);
+    assert!(model.queue_sync_conflict_device.is_none());
+
+    let make_snap = |ver: &str, ua: &str, pos: usize| SyncedQueueSnapshot {
+        version: Some(ver.to_string()),
+        local_queue_id: "remote-official-client".to_string(),
+        locally_updated_at: "2026-12-16T20:34:00.000Z".to_string(),
+        items: vec![
+            SyncedQueueItem {
+                track_id: "100".into(),
+                local_queue_item_id: "i1".into(),
+                context_id: "0".into(),
+                unshuffled_position: 0,
+            },
+            SyncedQueueItem {
+                track_id: "200".into(),
+                local_queue_item_id: "i2".into(),
+                context_id: "1".into(),
+                unshuffled_position: 1,
+            },
+        ],
+        original_items: None,
+        position: pos,
+        progress_ms: 15_000,
+        repeat: RepeatMode::All,
+        shuffle: false,
+        context_type: "album".into(),
+        context_id: "alb-1".into(),
+        remote_user_agent: Some(ua.to_string()),
+        queue_configuration: DEFAULT_QUEUE_CONFIGURATION.into(),
+    };
+
+    // Stopped -> AutoAdopt without stopping playback.
+    model.playback_state = PlaybackState::Stopped;
+    assert!(matches!(
+        model.reconcile_remote_queue(make_snap("v1", "Deezer/8.0 Electron", 1)),
+        RemoteDecision::AutoAdopt {
+            stop_playback: false,
+            ..
+        }
+    ));
+    assert!(model.queue_sync_conflict_device.is_none());
+
+    // Apply hydrated queue cleanly.
+    model.apply_hydrated_queue(HydratedQueue {
+        items: vec![sample_track("100", "First", 180_000), sample_track("200", "Second", 200_000)],
+        order: None,
+        position: 1,
+        progress_ms: 15_000,
+        repeat: RepeatMode::All,
+        shuffle: false,
+        source_label: "Synced · Deezer Desktop".into(),
+    });
+    assert_eq!(model.queue.current().unwrap().id, "200");
+    assert_eq!(model.position_ms, 15_000);
+    assert_eq!(model.queue.repeat(), RepeatMode::All);
+
+    // Actively playing + identical tracks/cursor -> Ignore (no spurious stop on heartbeats).
+    model.playback_state = PlaybackState::Playing;
+    assert_eq!(
+        model.reconcile_remote_queue(make_snap("v1b", "Deezer/8.0 Electron", 1)),
+        RemoteDecision::Ignore
+    );
+
+    // Actively playing + remote device changes track/cursor -> Official behavior:
+    // AutoAdopt with stop_playback == true (auto-stops local playback and adopts remote queue).
+    assert!(matches!(
+        model.reconcile_remote_queue(make_snap("v2", "Deezer/8.0 Electron", 0)),
+        RemoteDecision::AutoAdopt {
+            stop_playback: true,
+            ..
+        }
+    ));
+    assert!(model.queue_sync_conflict_device.is_none());
+}

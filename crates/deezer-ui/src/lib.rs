@@ -16,11 +16,12 @@ pub use artwork::{
 pub use fonts::{BUNDLED_FONTS, FONT_BODY, FONT_DISPLAY, register_fonts};
 pub use icons::{AppAssets, CatalogIcons, FilledIcon, Icon, IconName, all_registered_icon_paths};
 pub use layout::{Breakpoint, SafeAreaInsets};
-pub use platform::{MemoryPlatform, PlatformCapabilities, UiSettings};
+pub use platform::{CloudWritePolicy, MemoryPlatform, PlatformCapabilities, UiSettings};
 pub use state::{
-    AppModel, AppStore, ArtistTab, AuthErrorKind, DownloadRow, DownloadsTab, MediaSyncSnapshot,
-    NavHistory, NowPlayingTab, OverlayState, PlaybackClock, Route, SearchTab, SortDir,
-    TrackListScope, TrackSort, TrackSortKey, apply_track_sort_and_filter,
+    AppModel, AppStore, ArtistTab, AuthErrorKind, CloudWriteAction, CloudWriteGateOutcome,
+    DownloadRow, DownloadsTab, MediaSyncSnapshot, NavHistory, NowPlayingTab, OverlayState,
+    PlaybackClock, Route, SearchTab, SortDir, TrackListScope, TrackSort, TrackSortKey,
+    apply_track_sort_and_filter,
 };
 pub use theme::{ThemeMode, ThemePreset, ThemeTokens, format_added_date};
 pub use views::RootView;

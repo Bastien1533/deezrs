@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use deezer_core::models::{Track, upgrade_artwork_url};
+use deezer_core::models::{Playlist, Track, upgrade_artwork_url};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, Styled, div, px, uniform_list,
@@ -16,7 +16,10 @@ use gpui::{
 
 use crate::artwork::select_cover_tier;
 use crate::icons::{FilledIcon, Icon, IconName};
-use crate::state::{AppStore, TrackListScope, TrackSort, apply_track_sort_and_filter};
+use crate::platform::CloudWritePolicy;
+use crate::state::{
+    AppStore, TrackListScope, TrackSort, TrackSortKey, apply_track_sort_and_filter,
+};
 use crate::theme::{ThemeTokens, format_duration_ms};
 use crate::views::RootView;
 use crate::views::components::{
@@ -30,12 +33,18 @@ pub fn render_album_detail(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (detail, loading, sort) = {
+    let (detail, loading, sort, is_saved, read_only) = {
         let s = store.read(cx);
+        let det = s.model.detail_album.clone();
+        let saved = det
+            .as_ref()
+            .is_some_and(|(a, _)| s.model.saved_album_ids.contains(&a.id));
         (
-            s.model.detail_album.clone(),
+            det,
             s.model.detail_loading,
             s.model.album_sort,
+            saved,
+            s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly,
         )
     };
 
@@ -77,8 +86,10 @@ pub fn render_album_detail(
     let qnext_tracks = Arc::clone(&displayed);
     let alb_name = album.name.clone();
     let alb_id = album.id.clone();
+    let alb_for_fav = album.clone();
     let first_artist_id = album.artists.first().map(|a| a.id.clone()).unwrap_or_default();
     let store_play = store.clone();
+    let store_fav = store.clone();
     let store_dl = store.clone();
     let store_art = store.clone();
     let store_next = store.clone();
@@ -166,6 +177,24 @@ pub fn render_album_detail(
                     ),
                 )
                 .child(
+                    icon_button(
+                        "alb-fav-btn",
+                        if is_saved {
+                            Icon::filled(FilledIcon::Heart)
+                        } else {
+                            Icon::new(IconName::Heart)
+                        },
+                        36.0,
+                        is_saved && !read_only,
+                        theme,
+                    )
+                    .when(read_only, |d| d.opacity(0.45))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        let alb = alb_for_fav.clone();
+                        store_fav.update(cx, |s, cx| s.toggle_favorite_album(alb, cx));
+                    }),
+                )
+                .child(
                     pill_button_icon(
                         "alb-dl-btn",
                         IconName::Download,
@@ -206,6 +235,7 @@ pub fn render_album_detail(
         displayed,
         &album.name,
         loading,
+        None,
         theme,
         store,
         cx,
@@ -221,13 +251,15 @@ pub fn render_playlist_detail(
     cx: &mut Context<RootView>,
     on_focus_filter: impl Fn(&mut RootView, &mut Context<RootView>) + Clone + 'static,
 ) -> AnyElement {
-    let (detail, loading, filter, sort) = {
+    let (detail, loading, filter, sort, user_id, read_only) = {
         let s = store.read(cx);
         (
             s.model.detail_playlist.clone(),
             s.model.detail_loading,
             s.model.detail_filter.clone(),
             s.model.playlist_sort,
+            s.model.account.user_id.clone(),
+            s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly,
         )
     };
 
@@ -255,6 +287,11 @@ pub fn render_playlist_detail(
     let play_tracks = Arc::clone(&displayed);
     let pl_name = pl.name.clone();
     let pl_id = pl.id.clone();
+    let editable = pl.is_editable_by(&user_id);
+    let can_reorder =
+        editable && !read_only && filter.trim().is_empty() && sort.key == TrackSortKey::Default;
+    let pl_for_rename = pl.clone();
+    let pl_for_delete = pl.clone();
     let hero_artwork = if !pl.artwork_url.is_empty() {
         pl.artwork_url.clone()
     } else {
@@ -265,6 +302,8 @@ pub fn render_playlist_detail(
     };
     let store_play = store.clone();
     let store_dl = store.clone();
+    let store_rename = store.clone();
+    let store_delete = store.clone();
 
     div()
         .w_full()
@@ -350,10 +389,29 @@ pub fn render_playlist_detail(
                                 theme,
                             )
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    let id = pl_id.clone();
-                                    store_dl.update(cx, |s, cx| s.download_playlist(id, cx));
-                                }),
-                        ),
+                                let id = pl_id.clone();
+                                store_dl.update(cx, |s, cx| s.download_playlist(id, cx));
+                            }),
+                        )
+                        .when(editable, |d| {
+                            d.child(
+                                icon_button("pl-rename-btn", IconName::Pencil, 34.0, false, theme)
+                                    .when(read_only, |b| b.opacity(0.45))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let p = pl_for_rename.clone();
+                                        store_rename
+                                            .update(cx, |s, cx| s.open_rename_playlist(p, cx));
+                                    }),
+                            )
+                            .child(
+                                icon_button("pl-delete-btn", IconName::Trash, 34.0, false, theme)
+                                    .when(read_only, |b| b.opacity(0.45))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let p = pl_for_delete.clone();
+                                        store_delete.update(cx, |s, cx| s.delete_playlist(p, cx));
+                                    }),
+                            )
+                        }),
                 )
                 .child(inline_filter_box(&filter, theme, cx, on_focus_filter)),
         )
@@ -365,6 +423,7 @@ pub fn render_playlist_detail(
             displayed,
             &pl.name,
             loading,
+            if can_reorder { Some(pl.clone()) } else { None },
             theme,
             store,
             cx,
@@ -511,6 +570,7 @@ pub fn render_favorites_detail(
             displayed,
             "Favourite tracks",
             false,
+            None,
             theme,
             store,
             cx,
@@ -574,6 +634,7 @@ fn render_track_table(
     filtered: Arc<Vec<Track>>,
     source_label: &str,
     loading: bool,
+    reorder_playlist: Option<Playlist>,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
@@ -627,7 +688,7 @@ fn render_track_table(
                     let mut items = Vec::with_capacity(range.len());
                     for i in range {
                         if let Some(t) = filtered.get(i) {
-                            items.push(track_row(
+                            let base_row = track_row(
                                 t,
                                 i,
                                 &filtered,
@@ -636,7 +697,87 @@ fn render_track_table(
                                 &list_theme,
                                 &list_store,
                                 cx,
-                            ));
+                            );
+                            if let Some(ref pl_ro) = reorder_playlist {
+                                let pl_up = pl_ro.clone();
+                                let pl_dn = pl_ro.clone();
+                                let s_up = list_store.clone();
+                                let s_dn = list_store.clone();
+                                let can_up = i > 0;
+                                let can_dn = i + 1 < count;
+                                items.push(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(1.0))
+                                                .child(
+                                                    icon_button(
+                                                        SharedString::from(format!("pl-up-{i}")),
+                                                        IconName::ArrowUp,
+                                                        22.0,
+                                                        false,
+                                                        &list_theme,
+                                                    )
+                                                    .when(!can_up, |b| b.opacity(0.25))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        move |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                            if can_up {
+                                                                let p = pl_up.clone();
+                                                                s_up.update(cx, |s, cx| {
+                                                                    s.reorder_playlist_track(
+                                                                        p,
+                                                                        i,
+                                                                        i - 1,
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        },
+                                                    ),
+                                                )
+                                                .child(
+                                                    icon_button(
+                                                        SharedString::from(format!("pl-dn-{i}")),
+                                                        IconName::ArrowDown,
+                                                        22.0,
+                                                        false,
+                                                        &list_theme,
+                                                    )
+                                                    .when(!can_dn, |b| b.opacity(0.25))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        move |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                            if can_dn {
+                                                                let p = pl_dn.clone();
+                                                                s_dn.update(cx, |s, cx| {
+                                                                    s.reorder_playlist_track(
+                                                                        p,
+                                                                        i,
+                                                                        i + 1,
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        },
+                                                    ),
+                                                ),
+                                        )
+                                        .child(div().flex_1().min_w_0().child(base_row))
+                                        .into_any_element(),
+                                );
+                            } else {
+                                items.push(base_row);
+                            }
                         }
                     }
                     items

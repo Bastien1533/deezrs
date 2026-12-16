@@ -8,6 +8,7 @@ pub mod client;
 pub mod crypto;
 pub mod downloader;
 pub mod error;
+pub mod library_sync;
 pub mod live_ws;
 pub mod models;
 pub mod pipe;
@@ -24,6 +25,9 @@ pub use downloader::{
     OverwriteMode, download_stream_to_file,
 };
 pub use error::{DeezerError, Result};
+pub use library_sync::{
+    LibraryDiff, LibrarySnapshot, LibrarySyncStatus, diff_library, validate_reorder_permutation,
+};
 pub use live_ws::{
     LiveEvent, LiveWsHandle, build_queue_sync_frame, build_queue_sync_subscribe_frame,
     build_stream_play_frame, build_subscribe_frame, parse_queue_sync_frame, parse_stream_frame,

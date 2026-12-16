@@ -6,6 +6,7 @@ use gpui::{
     ParentElement, SharedString, Styled, div, px,
 };
 
+use crate::platform::CloudWritePolicy;
 use crate::state::{AppStore, NowPlayingTab, Route};
 use crate::theme::{ThemePreset, ThemeTokens};
 use crate::views::RootView;
@@ -28,6 +29,7 @@ pub fn render_settings(
         connect_addr,
         connect_code,
         cloud_sync_label,
+        lib_sync_label,
     ) = {
         let s = store.read(cx);
         (
@@ -40,6 +42,7 @@ pub fn render_settings(
             s.model.connect_host_addr.clone(),
             s.model.connect_pairing_code.clone(),
             s.model.queue_sync_status().short_label(),
+            s.model.library_sync_status.short_label(),
         )
     };
 
@@ -53,6 +56,9 @@ pub fn render_settings(
     let store_connect_host = store.clone();
     let store_connect_code = store.clone();
     let store_cloud_toggle = store.clone();
+    let store_lib_auto = store.clone();
+    let store_lib_refresh = store.clone();
+    let store_scrobble = store.clone();
     let store_eq = store.clone();
     let store_dl_open = store.clone();
     let dl_dir = settings.download_dir.clone();
@@ -643,6 +649,209 @@ pub fn render_settings(
         ],
     );
 
+    let write_policy_desc = match settings.cloud_write_policy {
+        CloudWritePolicy::AskEveryTime => {
+            "Prompt with a risk & action summary before every Deezer cloud modification."
+        }
+        CloudWritePolicy::AllowSilently => {
+            "Allow normal edits silently (deleting a playlist still always asks for confirmation)."
+        }
+        CloudWritePolicy::ReadOnly => {
+            "All Deezer cloud-modifying buttons are locked & disabled. Read-only pull sync stays active."
+        }
+    };
+
+    let library_safety_card = section_card(
+        "Library Sync & Write Safety",
+        theme,
+        vec![
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child("Cloud modification policy"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(write_policy_desc),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .children(
+                            [
+                                (CloudWritePolicy::AskEveryTime, "Ask every time"),
+                                (CloudWritePolicy::AllowSilently, "Allow silently"),
+                                (CloudWritePolicy::ReadOnly, "Read-only (Disabled)"),
+                            ]
+                            .into_iter()
+                            .map(|(policy, label)| {
+                                let s_pol = store.clone();
+                                let active = settings.cloud_write_policy == policy;
+                                pill_button(
+                                    SharedString::from(format!("set-write-pol-{}", policy.as_str())),
+                                    label,
+                                    active,
+                                    theme,
+                                )
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    s_pol.update(cx, |s, cx| s.set_cloud_write_policy(policy, cx));
+                                })
+                            }),
+                        ),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.text_primary)
+                                .child("Auto-sync playlists, favourites & saved albums (read-only pull)"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(format!(
+                                    "Status: {lib_sync_label} · Never pushes or overwrites remote playlists automatically"
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            pill_button(
+                                "set-lib-refresh-now",
+                                "Refresh now",
+                                false,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                store_lib_refresh.update(cx, |s, cx| s.sync_library(true, cx));
+                            }),
+                        )
+                        .child(
+                            pill_button(
+                                "set-lib-auto-toggle",
+                                if settings.library_auto_sync {
+                                    "Enabled"
+                                } else {
+                                    "Manual"
+                                },
+                                settings.library_auto_sync,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                store_lib_auto.update(cx, |s, cx| s.toggle_library_auto_sync(cx));
+                            }),
+                        ),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_secondary)
+                        .child("Library pull interval"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children([(30u64, "30s"), (90u64, "90s"), (300u64, "5m")].into_iter().map(
+                            |(secs, label)| {
+                                let s_iv = store.clone();
+                                let active = settings.library_sync_interval_secs == secs;
+                                pill_button(
+                                    SharedString::from(format!("set-lib-iv-{secs}")),
+                                    label,
+                                    active,
+                                    theme,
+                                )
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    s_iv.update(cx, |s, cx| s.set_library_sync_interval(secs, cx));
+                                })
+                            },
+                        )),
+                )
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.text_primary)
+                                .child("Report listening history to Deezer (log.listen)"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(if settings.cloud_write_policy == CloudWritePolicy::ReadOnly {
+                                    "Disabled automatically while Read-only mode is active."
+                                } else {
+                                    "Opt-in: updates official Recently played and trains Flow."
+                                }),
+                        ),
+                )
+                .child(
+                    pill_button(
+                        "set-scrobble-toggle",
+                        if settings.scrobble_listening_history
+                            && settings.cloud_write_policy != CloudWritePolicy::ReadOnly
+                        {
+                            "Enabled"
+                        } else {
+                            "Disabled"
+                        },
+                        settings.scrobble_listening_history
+                            && settings.cloud_write_policy != CloudWritePolicy::ReadOnly,
+                        theme,
+                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        store_scrobble
+                            .update(cx, |s, cx| s.toggle_scrobble_listening_history(cx));
+                    }),
+                )
+                .into_any_element(),
+        ],
+    );
+
     div()
         .w_full()
         .p(px(24.0))
@@ -660,6 +869,7 @@ pub fn render_settings(
         .child(quality_card)
         .child(audio_card)
         .child(storage_appearance_card)
+        .child(library_safety_card)
         .child(cloud_sync_card)
         .child(connect_card)
         .into_any_element()

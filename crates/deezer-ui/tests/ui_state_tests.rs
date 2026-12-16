@@ -136,7 +136,22 @@ fn app_model_volume_mute_repeat_shuffle_and_recent_lists() {
 
     model.set_favorites(vec![t1.clone(), t2.clone()]);
     assert!(model.favorite_ids.contains("1"));
+    assert!(model.saved_albums.is_empty());
+
+    model.set_saved_albums(vec![
+        deezer_core::models::Album {
+            id: "alb-1".into(),
+            name: "Discovery".into(),
+            ..Default::default()
+        },
+        deezer_core::models::Album {
+            id: "alb-2".into(),
+            name: "Homework".into(),
+            ..Default::default()
+        },
+    ]);
     assert_eq!(model.saved_albums.len(), 2);
+    assert!(model.saved_album_ids.contains("alb-1"));
 }
 
 #[test]
@@ -911,4 +926,124 @@ fn app_model_cloud_queue_reconcile_auto_adopts_paused_and_prompts_when_playing()
         }
     ));
     assert!(model.queue_sync_conflict_device.is_none());
+}
+
+#[test]
+fn cloud_write_policy_safety_gate_matrix_and_destructive_confirm() {
+    use deezer_core::models::Playlist;
+    use deezer_ui::{CloudWriteAction, CloudWriteGateOutcome, CloudWritePolicy};
+
+    let mut model = AppModel::new(UiSettings::default(), Route::Home);
+    // Safe defaults on fresh install
+    assert_eq!(
+        model.settings.cloud_write_policy,
+        CloudWritePolicy::AskEveryTime
+    );
+    assert!(model.settings.library_auto_sync);
+    assert_eq!(model.settings.library_sync_interval_secs, 90);
+    assert!(!model.settings.scrobble_listening_history);
+
+    let fav_action = CloudWriteAction::ToggleFavoriteTrack {
+        track: Box::new(sample_track("42", "One More Time", 320_000)),
+        add: true,
+    };
+
+    // 1. AskEveryTime stashes pending action and never executes immediately
+    assert_eq!(
+        model.evaluate_cloud_write(fav_action.clone()),
+        CloudWriteGateOutcome::NeedsConfirmation
+    );
+    assert!(model.pending_cloud_write.is_some());
+
+    // 2. Resolving with AskEveryTime returns the action and keeps policy as AskEveryTime
+    let resolved = model.resolve_pending_cloud_write(CloudWritePolicy::AskEveryTime);
+    assert_eq!(resolved, Some(fav_action.clone()));
+    assert!(model.pending_cloud_write.is_none());
+    assert_eq!(
+        model.settings.cloud_write_policy,
+        CloudWritePolicy::AskEveryTime
+    );
+
+    // 3. Resolving with AllowSilently mutes future prompts for normal writes
+    assert_eq!(
+        model.evaluate_cloud_write(fav_action.clone()),
+        CloudWriteGateOutcome::NeedsConfirmation
+    );
+    let resolved = model.resolve_pending_cloud_write(CloudWritePolicy::AllowSilently);
+    assert_eq!(resolved, Some(fav_action.clone()));
+    assert_eq!(
+        model.settings.cloud_write_policy,
+        CloudWritePolicy::AllowSilently
+    );
+    assert_eq!(
+        model.evaluate_cloud_write(fav_action.clone()),
+        CloudWriteGateOutcome::ExecuteNow
+    );
+
+    // 4. Catastrophic DeletePlaylist ALWAYS requires confirmation even under AllowSilently
+    let delete_action = CloudWriteAction::DeletePlaylist {
+        playlist: Box::new(Playlist {
+            id: "101".into(),
+            name: "Roadtrip".into(),
+            owner: "Me".into(),
+            owner_id: "777".into(),
+            is_loved_track: false,
+            checksum: "c1".into(),
+            date_mod: String::new(),
+            track_count: 15,
+            artwork_url: String::new(),
+        }),
+    };
+    assert!(delete_action.is_destructive());
+    assert_eq!(
+        model.evaluate_cloud_write(delete_action),
+        CloudWriteGateOutcome::NeedsConfirmation
+    );
+
+    // 5. Resolving with ReadOnly cancels the pending action and hard-blocks all future writes
+    let cancelled = model.resolve_pending_cloud_write(CloudWritePolicy::ReadOnly);
+    assert!(cancelled.is_none());
+    assert_eq!(model.settings.cloud_write_policy, CloudWritePolicy::ReadOnly);
+    assert_eq!(
+        model.evaluate_cloud_write(fav_action),
+        CloudWriteGateOutcome::BlockedReadOnly
+    );
+    assert!(model.pending_cloud_write.is_none());
+}
+
+#[test]
+fn app_model_apply_library_snapshot_is_idempotent_and_tracks_changes() {
+    use deezer_core::{Album, LibrarySnapshot, Playlist};
+
+    let mut model = AppModel::new(UiSettings::default(), Route::Home);
+    let snap = LibrarySnapshot {
+        playlists: vec![Playlist {
+            id: "10".into(),
+            name: "Chill".into(),
+            owner: "Me".into(),
+            owner_id: "777".into(),
+            is_loved_track: false,
+            checksum: "v1".into(),
+            date_mod: "2026-12-16".into(),
+            track_count: 5,
+            artwork_url: String::new(),
+        }],
+        favorites: vec![sample_track("1", "Track 1", 180_000)],
+        saved_albums: vec![Album {
+            id: "alb1".into(),
+            name: "Discovery".into(),
+            ..Default::default()
+        }],
+        favorite_artists: vec![],
+        listening_history: vec![sample_track("9", "Recent", 200_000)],
+    };
+
+    let diff1 = model.apply_library_snapshot(snap.clone());
+    assert!(diff1.any_changed());
+    assert!(model.saved_album_ids.contains("alb1"));
+    assert_eq!(model.recently_played.len(), 1);
+
+    // Applying identical snapshot produces empty diff (no UI scroll disruption)
+    let diff2 = model.apply_library_snapshot(snap);
+    assert!(!diff2.any_changed());
 }

@@ -75,6 +75,7 @@ struct Session {
     user_id: String,
     user_name: String,
     offer_name: String,
+    loved_tracks_id: String,
     can_hq: bool,
     can_hifi: bool,
 }
@@ -213,6 +214,15 @@ impl DeezerClient {
             .read()
             .expect("session lock poisoned")
             .user_id
+            .clone()
+    }
+
+    /// Special "Loved tracks" playlist ID if reported by `deezer.getUserData`.
+    pub fn loved_tracks_id(&self) -> String {
+        self.session
+            .read()
+            .expect("session lock poisoned")
+            .loved_tracks_id
             .clone()
     }
 
@@ -450,6 +460,7 @@ impl DeezerClient {
         let user_token = value_to_string(results.get("USER_TOKEN"));
         let user = results.get("USER").unwrap_or(&Value::Null);
         let user_id = value_to_string(user.get("USER_ID"));
+        let loved_tracks_id = value_to_string(user.get("LOVEDTRACKS_ID"));
 
         if api_token.is_empty() || user_id.is_empty() || user_id == "0" {
             return Err(DeezerError::ArlExpired);
@@ -507,6 +518,7 @@ impl DeezerClient {
             user_id,
             user_name,
             offer_name,
+            loved_tracks_id,
             can_hq,
             can_hifi,
         })
@@ -946,6 +958,7 @@ impl DeezerClient {
         let mut out = Vec::new();
         let mut index = 0usize;
         let uid = self.user_id();
+        let loved_id = self.loved_tracks_id();
         while index < MAX_TRACKS {
             let v = self
                 .gw(
@@ -969,22 +982,7 @@ impl DeezerClient {
             };
             let count = arr.len();
             for p in arr {
-                let pic = value_to_string(p.get("PLAYLIST_PICTURE"));
-                let pic_type = value_to_string(p.get("PICTURE_TYPE"));
-                let kind = if !pic_type.is_empty() {
-                    pic_type.as_str()
-                } else if pic.contains('-') {
-                    "cover"
-                } else {
-                    "playlist"
-                };
-                out.push(Playlist {
-                    id: value_to_string(p.get("PLAYLIST_ID")),
-                    name: value_to_string(p.get("TITLE")),
-                    owner: value_to_string(p.get("PARENT_USERNAME")),
-                    track_count: value_to_u64(p.get("NB_SONG")) as u32,
-                    artwork_url: picture_url_from_md5(kind, &pic, 250),
-                });
+                out.push(parse_gw_playlist(p, &loved_id));
             }
             if count < PLAYLIST_PAGE_SIZE {
                 break;
@@ -992,6 +990,218 @@ impl DeezerClient {
             index += PLAYLIST_PAGE_SIZE;
         }
         Ok(out)
+    }
+
+    /// Fetch authoritative playlist header metadata (`deezer.pagePlaylist`) including
+    /// `owner_id`, `is_loved_track`, `checksum`, and `date_mod`.
+    pub async fn playlist_meta(&self, playlist_id: &str) -> Result<Playlist> {
+        let v = self
+            .gw(
+                "deezer.pagePlaylist",
+                &json!({
+                    "playlist_id": playlist_id,
+                    "lang": "en",
+                    "nb": 1,
+                    "start": 0,
+                    "tab": 0,
+                    "tags": true,
+                    "header": true,
+                }),
+            )
+            .await?;
+        let data = v
+            .get("results")
+            .and_then(|r| r.get("DATA"))
+            .ok_or_else(|| DeezerError::GwApi {
+                method: "deezer.pagePlaylist".to_string(),
+                detail: "missing playlist DATA".to_string(),
+            })?;
+        let loved_id = self.loved_tracks_id();
+        Ok(parse_gw_playlist(data, &loved_id))
+    }
+
+    /// User's saved albums (`deezer.pageProfile` tab `"albums"`, falling back to `/user/{id}/albums`).
+    pub async fn favorite_albums(&self) -> Result<Vec<Album>> {
+        let uid = self.user_id();
+        if uid.is_empty() {
+            return Err(DeezerError::NotLoggedIn);
+        }
+
+        let mut gw_out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut index = 0usize;
+        let mut gw_err: Option<DeezerError> = None;
+
+        while index < MAX_TRACKS {
+            match self
+                .gw(
+                    "deezer.pageProfile",
+                    &json!({
+                        "user_id": uid,
+                        "tab": "albums",
+                        "nb": FAVORITE_ARTISTS_PAGE_SIZE,
+                        "index": index,
+                    }),
+                )
+                .await
+            {
+                Ok(v) => {
+                    let data = v
+                        .get("results")
+                        .and_then(|r| r.get("TAB"))
+                        .and_then(|t| t.get("albums"))
+                        .and_then(|a| a.get("data"))
+                        .and_then(Value::as_array);
+                    let Some(arr) = data else {
+                        break;
+                    };
+                    let count = arr.len();
+                    let mut added_this_page = 0usize;
+                    for a in arr {
+                        let id = value_to_string(a.get("ALB_ID"));
+                        if id.is_empty() || !seen.insert(id.clone()) {
+                            continue;
+                        }
+                        let pic = value_to_string(a.get("ALB_PICTURE"));
+                        let release_date = {
+                            let d = value_to_string(a.get("PHYSICAL_RELEASE_DATE"));
+                            if !d.is_empty() {
+                                d
+                            } else {
+                                value_to_string(a.get("DIGITAL_RELEASE_DATE"))
+                            }
+                        };
+                        let art_id = value_to_string(a.get("ART_ID"));
+                        let art_name = value_to_string(a.get("ART_NAME"));
+                        let artists = if !art_name.is_empty() {
+                            vec![Artist {
+                                id: art_id,
+                                name: art_name,
+                                role: None,
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                        gw_out.push(Album {
+                            id,
+                            name: value_to_string(a.get("ALB_TITLE")),
+                            artists,
+                            artwork_url: picture_url_from_md5("cover", &pic, 250),
+                            artwork_md5: pic,
+                            upc: value_to_string(a.get("UPC")),
+                            label: value_to_string(a.get("LABEL_NAME")),
+                            record_type: value_to_string(a.get("RECORD_TYPE")),
+                            release_date,
+                            nb_tracks: value_to_u64(a.get("NB_SONG")) as u32,
+                            genres: Vec::new(),
+                        });
+                        added_this_page += 1;
+                    }
+                    if count < FAVORITE_ARTISTS_PAGE_SIZE || added_this_page == 0 {
+                        break;
+                    }
+                    index += FAVORITE_ARTISTS_PAGE_SIZE;
+                }
+                Err(e) => {
+                    gw_err = Some(e);
+                    break;
+                }
+            }
+        }
+
+        if gw_err.is_none() && !gw_out.is_empty() {
+            return Ok(gw_out);
+        }
+
+        // Fallback to public REST `/user/{uid}/albums` if GW failed or returned empty.
+        let mut rest_out = Vec::new();
+        let mut rest_seen = HashSet::new();
+        let mut rest_index = 0usize;
+        const REST_PAGE_SIZE: usize = 200;
+        while rest_index < MAX_TRACKS {
+            match self
+                .rest_get(&format!(
+                    "/user/{uid}/albums?limit={REST_PAGE_SIZE}&index={rest_index}"
+                ))
+                .await
+            {
+                Ok(v) => {
+                    let page = parse_rest_album_list(v.get("data"));
+                    let page_len = page.len();
+                    let mut added_this_page = 0usize;
+                    for a in page {
+                        if a.id.is_empty() || !rest_seen.insert(a.id.clone()) {
+                            continue;
+                        }
+                        rest_out.push(a);
+                        added_this_page += 1;
+                    }
+                    if page_len < REST_PAGE_SIZE || added_this_page == 0 {
+                        break;
+                    }
+                    rest_index += REST_PAGE_SIZE;
+                }
+                Err(e) => {
+                    if !rest_out.is_empty() {
+                        return Ok(rest_out);
+                    }
+                    return Err(gw_err.unwrap_or(e));
+                }
+            }
+        }
+        if !rest_out.is_empty() {
+            return Ok(rest_out);
+        }
+        if let Some(e) = gw_err {
+            return Err(e);
+        }
+        Ok(Vec::new())
+    }
+
+    /// User's recently played tracks from Deezer (`user.getListeningHistory`, falling back to
+    /// `deezer.pageProfile` tab `"history"`).
+    pub async fn listening_history(&self, limit: usize) -> Result<Vec<Track>> {
+        let uid = self.user_id();
+        if uid.is_empty() {
+            return Err(DeezerError::NotLoggedIn);
+        }
+        let nb = limit.clamp(1, 100);
+        if let Ok(v) = self
+            .gw("user.getListeningHistory", &json!({ "nb": nb }))
+            .await
+        {
+            let tracks = parse_gw_track_list(&v);
+            if !tracks.is_empty() {
+                return Ok(tracks.into_iter().take(nb).collect());
+            }
+        }
+        let v = self
+            .gw(
+                "deezer.pageProfile",
+                &json!({
+                    "user_id": uid,
+                    "tab": "history",
+                    "nb": nb,
+                    "index": 0,
+                }),
+            )
+            .await?;
+        let data = v
+            .get("results")
+            .and_then(|r| r.get("TAB"))
+            .and_then(|t| t.get("history"))
+            .and_then(|h| h.get("data"))
+            .and_then(Value::as_array);
+        let tracks = data
+            .map(|arr| {
+                arr.iter()
+                    .map(parse_gw_track)
+                    .filter(|t| !t.id.is_empty())
+                    .take(nb)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(tracks)
     }
 
     /// User's favorited artists (`deezer.pageProfile` tab `"artists"`, falling back to `/user/{id}/artists`).
@@ -1367,7 +1577,29 @@ impl DeezerClient {
         Ok(())
     }
 
+    pub async fn add_favorite_album(&self, album_id: &str) -> Result<()> {
+        if album_id.trim().is_empty() {
+            return Err(DeezerError::InvalidInput("empty album_id".to_string()));
+        }
+        self.gw("album.addFavorite", &json!({ "ALB_ID": album_id }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn remove_favorite_album(&self, album_id: &str) -> Result<()> {
+        if album_id.trim().is_empty() {
+            return Err(DeezerError::InvalidInput("empty album_id".to_string()));
+        }
+        self.gw("album.deleteFavorite", &json!({ "ALB_ID": album_id }))
+            .await?;
+        Ok(())
+    }
+
     pub async fn add_to_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
+        self.guard_editable_playlist_id(playlist_id)?;
+        if track_id.trim().is_empty() {
+            return Err(DeezerError::InvalidInput("empty track_id".to_string()));
+        }
         self.gw(
             "playlist.addSongs",
             &json!({ "playlist_id": playlist_id, "songs": [[track_id, 0]] }),
@@ -1377,6 +1609,10 @@ impl DeezerClient {
     }
 
     pub async fn remove_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
+        self.guard_editable_playlist_id(playlist_id)?;
+        if track_id.trim().is_empty() {
+            return Err(DeezerError::InvalidInput("empty track_id".to_string()));
+        }
         self.gw(
             "playlist.deleteSongs",
             &json!({ "playlist_id": playlist_id, "songs": [[track_id, 0]] }),
@@ -1386,6 +1622,10 @@ impl DeezerClient {
     }
 
     pub async fn create_playlist(&self, title: &str, track_ids: &[String]) -> Result<String> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(DeezerError::InvalidInput("empty playlist title".to_string()));
+        }
         let songs: Vec<Value> = track_ids.iter().map(|id| json!([id, 0])).collect();
         let v = self
             .gw(
@@ -1409,6 +1649,11 @@ impl DeezerClient {
     }
 
     pub async fn rename_playlist(&self, playlist_id: &str, title: &str) -> Result<()> {
+        self.guard_editable_playlist_id(playlist_id)?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(DeezerError::InvalidInput("empty playlist title".to_string()));
+        }
         self.gw(
             "playlist.update",
             &json!({ "playlist_id": playlist_id, "title": title }),
@@ -1418,8 +1663,82 @@ impl DeezerClient {
     }
 
     pub async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
+        self.guard_editable_playlist_id(playlist_id)?;
         self.gw("playlist.delete", &json!({ "playlist_id": playlist_id }))
             .await?;
+        Ok(())
+    }
+
+    /// Safety-checked playlist reorder (`playlist.updateOrder`).
+    ///
+    /// Before issuing any write request, verifies:
+    /// 1. Caller is logged in and `playlist_id` is non-empty and not the Loved tracks playlist.
+    /// 2. Authoritative `deezer.pagePlaylist` metadata confirms `is_editable_by(user_id)`.
+    /// 3. If `expected_checksum` is provided and remote `checksum` is present, they must match
+    ///    (otherwise aborts with [`DeezerError::PlaylistConflict`] so remote edits are never clobbered).
+    /// 4. Authoritative `playlist_tracks_strict` confirms `new_track_ids` is an exact multiset
+    ///    permutation of the full playlist (so no track can ever be dropped or duplicated).
+    pub async fn reorder_playlist_checked(
+        &self,
+        playlist_id: &str,
+        expected_checksum: Option<&str>,
+        new_track_ids: &[String],
+    ) -> Result<()> {
+        let uid = self.user_id();
+        if uid.is_empty() {
+            return Err(DeezerError::NotLoggedIn);
+        }
+        self.guard_editable_playlist_id(playlist_id)?;
+
+        let meta = self.playlist_meta(playlist_id).await?;
+        if !meta.is_editable_by(&uid) {
+            return Err(DeezerError::WriteGuardRejected {
+                reason: if meta.is_loved_track {
+                    "cannot reorder the protected Loved tracks playlist".to_string()
+                } else {
+                    format!("playlist {playlist_id} is not owned by the current user")
+                },
+            });
+        }
+        if let Some(expected) = expected_checksum.map(str::trim).filter(|s| !s.is_empty())
+            && !meta.checksum.is_empty()
+            && meta.checksum != expected
+        {
+            return Err(DeezerError::PlaylistConflict {
+                playlist_id: playlist_id.to_string(),
+            });
+        }
+
+        let current_tracks = self.playlist_tracks_strict(playlist_id).await?;
+        let current_ids: Vec<String> = current_tracks.into_iter().map(|t| t.id).collect();
+        crate::library_sync::validate_reorder_permutation(&current_ids, new_track_ids)?;
+
+        if current_ids == new_track_ids {
+            return Ok(());
+        }
+
+        self.gw(
+            "playlist.updateOrder",
+            &json!({
+                "playlist_id": playlist_id,
+                "position": "0",
+                "order": new_track_ids,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    fn guard_editable_playlist_id(&self, playlist_id: &str) -> Result<()> {
+        if playlist_id.trim().is_empty() {
+            return Err(DeezerError::InvalidInput("empty playlist_id".to_string()));
+        }
+        let loved = self.loved_tracks_id();
+        if !loved.is_empty() && playlist_id == loved {
+            return Err(DeezerError::WriteGuardRejected {
+                reason: "cannot modify or delete the protected Loved tracks playlist".to_string(),
+            });
+        }
         Ok(())
     }
 
@@ -2397,6 +2716,41 @@ fn parse_rest_artist_list(v: Option<&Value>) -> Vec<ArtistInfo> {
         .unwrap_or_default()
 }
 
+fn parse_gw_playlist(p: &Value, loved_tracks_id: &str) -> Playlist {
+    let id = value_to_string(p.get("PLAYLIST_ID"));
+    let pic = value_to_string(p.get("PLAYLIST_PICTURE"));
+    let pic_type = value_to_string(p.get("PICTURE_TYPE"));
+    let kind = if !pic_type.is_empty() {
+        pic_type.as_str()
+    } else if pic.contains('-') {
+        "cover"
+    } else {
+        "playlist"
+    };
+    let pl_type = value_to_string(p.get("TYPE"));
+    let is_loved_flag = p
+        .get("IS_LOVED_TRACK")
+        .and_then(|v| {
+            v.as_bool()
+                .or_else(|| v.as_u64().map(|n| n != 0))
+                .or_else(|| v.as_str().map(|s| s == "1" || s.eq_ignore_ascii_case("true")))
+        })
+        .unwrap_or(false);
+    let is_loved_track =
+        is_loved_flag || pl_type == "4" || (!loved_tracks_id.is_empty() && id == loved_tracks_id);
+    Playlist {
+        id,
+        name: value_to_string(p.get("TITLE")),
+        owner: value_to_string(p.get("PARENT_USERNAME")),
+        owner_id: value_to_string(p.get("PARENT_USER_ID")),
+        is_loved_track,
+        checksum: value_to_string(p.get("CHECKSUM")),
+        date_mod: value_to_string(p.get("DATE_MOD")),
+        track_count: value_to_u64(p.get("NB_SONG")) as u32,
+        artwork_url: picture_url_from_md5(kind, &pic, 250),
+    }
+}
+
 fn parse_rest_playlist_list(v: Option<&Value>) -> Vec<Playlist> {
     v.and_then(Value::as_array)
         .map(|arr| {
@@ -2405,6 +2759,13 @@ fn parse_rest_playlist_list(v: Option<&Value>) -> Vec<Playlist> {
                     id: value_to_string(p.get("id")),
                     name: value_to_string(p.get("title")),
                     owner: value_to_string(p.get("user").and_then(|u| u.get("name"))),
+                    owner_id: value_to_string(p.get("user").and_then(|u| u.get("id"))),
+                    is_loved_track: p
+                        .get("is_loved_track")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    checksum: value_to_string(p.get("checksum")),
+                    date_mod: value_to_string(p.get("time_mod")),
                     track_count: value_to_u64(p.get("nb_tracks")) as u32,
                     artwork_url: value_to_string(p.get("picture_medium")),
                 })

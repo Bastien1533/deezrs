@@ -21,6 +21,7 @@ use deezer_core::downloader::{
     CancellationToken, DownloadConfig, DownloadEvent, DownloadManager,
 };
 use deezer_core::error::DeezerError;
+use deezer_core::library_sync::{LibraryDiff, LibrarySnapshot, LibrarySyncStatus, diff_library};
 use deezer_core::live_ws::{LiveEvent, LiveWsHandle};
 use deezer_core::models::{
     Account, Album, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, Lyrics,
@@ -40,7 +41,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::artwork::ArtworkCache;
 use crate::layout::SafeAreaInsets;
-use crate::platform::{PlatformCapabilities, UiSettings};
+use crate::platform::{CloudWritePolicy, PlatformCapabilities, UiSettings};
 use crate::theme::{ThemeMode, ThemePreset, format_speed_bps, quality_badge_label};
 
 /// Top-level route inside the Deezer UI.
@@ -341,6 +342,159 @@ pub enum OverlayState {
     RecentSearches,
     ConnectPicker,
     TrackContextMenu(Box<Track>),
+    AddToPlaylistPicker(Box<Track>),
+    RenamePlaylistModal(Box<Playlist>),
+}
+
+/// Every cloud-modifying user action in `deezrs` must be represented here and routed
+/// through [`AppStore::request_cloud_write`] so `CloudWritePolicy` can never be bypassed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CloudWriteAction {
+    ToggleFavoriteTrack {
+        track: Box<Track>,
+        add: bool,
+    },
+    ToggleFavoriteAlbum {
+        album: Box<Album>,
+        add: bool,
+    },
+    ToggleFavoriteArtist {
+        artist: Box<ArtistInfo>,
+        add: bool,
+    },
+    CreatePlaylist {
+        title: String,
+        track_ids: Vec<String>,
+    },
+    AddTrackToPlaylist {
+        playlist: Box<Playlist>,
+        track: Box<Track>,
+    },
+    RemoveTrackFromPlaylist {
+        playlist: Box<Playlist>,
+        track: Box<Track>,
+    },
+    ReorderPlaylistTrack {
+        playlist: Box<Playlist>,
+        from: usize,
+        to: usize,
+    },
+    RenamePlaylist {
+        playlist: Box<Playlist>,
+        new_title: String,
+    },
+    DeletePlaylist {
+        playlist: Box<Playlist>,
+    },
+}
+
+impl CloudWriteAction {
+    /// True for irreversible destructive actions that ALWAYS require explicit
+    /// confirmation even when `CloudWritePolicy::AllowSilently` is enabled.
+    pub fn is_destructive(&self) -> bool {
+        matches!(self, Self::DeletePlaylist { .. })
+    }
+
+    /// Plain-language title shown in the Cloud Modification Safety Modal.
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::DeletePlaylist { .. } => "Delete playlist on Deezer?",
+            _ => "Modify your Deezer account?",
+        }
+    }
+
+    /// Exact summary of the pending cloud mutation shown in the modal.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::ToggleFavoriteTrack { track, add } => {
+                if *add {
+                    format!("Add \"{}\" to your Deezer Favourite tracks", track.name)
+                } else {
+                    format!(
+                        "Remove \"{}\" from your Deezer Favourite tracks",
+                        track.name
+                    )
+                }
+            }
+            Self::ToggleFavoriteAlbum { album, add } => {
+                if *add {
+                    format!("Save album \"{}\" to your Deezer library", album.name)
+                } else {
+                    format!("Remove album \"{}\" from your Deezer library", album.name)
+                }
+            }
+            Self::ToggleFavoriteArtist { artist, add } => {
+                if *add {
+                    format!("Add artist \"{}\" to your Deezer favourites", artist.name)
+                } else {
+                    format!(
+                        "Remove artist \"{}\" from your Deezer favourites",
+                        artist.name
+                    )
+                }
+            }
+            Self::CreatePlaylist { title, track_ids } => {
+                if track_ids.is_empty() {
+                    format!("Create new playlist \"{title}\" on your Deezer account")
+                } else {
+                    format!(
+                        "Create new playlist \"{title}\" ({} track{}) on your Deezer account",
+                        track_ids.len(),
+                        if track_ids.len() == 1 { "" } else { "s" }
+                    )
+                }
+            }
+            Self::AddTrackToPlaylist { playlist, track } => {
+                format!("Add \"{}\" to playlist \"{}\"", track.name, playlist.name)
+            }
+            Self::RemoveTrackFromPlaylist { playlist, track } => {
+                format!(
+                    "Remove \"{}\" from playlist \"{}\"",
+                    track.name, playlist.name
+                )
+            }
+            Self::ReorderPlaylistTrack {
+                playlist,
+                from,
+                to,
+            } => {
+                format!(
+                    "Move track #{} to position #{} in playlist \"{}\"",
+                    from + 1,
+                    to + 1,
+                    playlist.name
+                )
+            }
+            Self::RenamePlaylist {
+                playlist,
+                new_title,
+            } => {
+                format!(
+                    "Rename playlist \"{}\" to \"{}\"",
+                    playlist.name, new_title
+                )
+            }
+            Self::DeletePlaylist { playlist } => {
+                format!(
+                    "Permanently delete playlist \"{}\" ({} track{}) from your Deezer account",
+                    playlist.name,
+                    playlist.track_count,
+                    if playlist.track_count == 1 { "" } else { "s" }
+                )
+            }
+        }
+    }
+}
+
+/// Decision produced by [`AppModel::evaluate_cloud_write`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudWriteGateOutcome {
+    /// Blocked because `CloudWritePolicy::ReadOnly` is active (zero network calls).
+    BlockedReadOnly,
+    /// Stashed in `pending_cloud_write` for user confirmation via the Safety Modal.
+    NeedsConfirmation,
+    /// Allowed to execute immediately.
+    ExecuteNow,
 }
 
 /// One row tracked in `DownloadsView`.
@@ -441,9 +595,13 @@ pub struct AppModel {
     pub favorite_ids: HashSet<String>,
     pub user_playlists: Arc<Vec<Playlist>>,
     pub saved_albums: Arc<Vec<Album>>,
+    pub saved_album_ids: HashSet<String>,
     pub saved_artists: Arc<Vec<ArtistInfo>>,
     pub favorite_artist_ids: HashSet<String>,
     pub podcasts: Vec<Podcast>,
+    pub library_sync_status: LibrarySyncStatus,
+    pub pending_cloud_write: Option<CloudWriteAction>,
+    pub rename_playlist_input: String,
 
     pub search_query: String,
     pub recent_searches: Vec<String>,
@@ -540,9 +698,13 @@ impl AppModel {
             favorite_ids: HashSet::new(),
             user_playlists: Arc::new(Vec::new()),
             saved_albums: Arc::new(Vec::new()),
+            saved_album_ids: HashSet::new(),
             saved_artists: Arc::new(Vec::new()),
             favorite_artist_ids: HashSet::new(),
             podcasts: Vec::new(),
+            library_sync_status: LibrarySyncStatus::Idle,
+            pending_cloud_write: None,
+            rename_playlist_input: String::new(),
             search_query: String::new(),
             recent_searches: Vec::new(),
             search_results: None,
@@ -723,30 +885,95 @@ impl AppModel {
 
     pub fn set_favorites(&mut self, tracks: Vec<Track>) {
         self.favorite_ids = tracks.iter().map(|t| t.id.clone()).collect();
-        let mut albums_seen = HashSet::new();
-        let mut albums = Vec::new();
-        for t in &tracks {
-            if !t.album_id.is_empty() && albums_seen.insert(t.album_id.clone()) {
-                albums.push(Album {
-                    id: t.album_id.clone(),
-                    name: t.album_name.clone(),
-                    artists: t.artists.clone(),
-                    artwork_url: t.artwork_url.clone(),
-                    artwork_md5: t.artwork_md5.clone(),
-                    release_date: t.release_date.clone(),
-                    ..Default::default()
-                });
-            }
-        }
-        if !albums.is_empty() {
-            self.saved_albums = Arc::new(albums);
-        }
         self.favorites = Arc::new(tracks);
+    }
+
+    pub fn set_saved_albums(&mut self, albums: Vec<Album>) {
+        self.saved_album_ids = albums.iter().map(|a| a.id.clone()).collect();
+        self.saved_albums = Arc::new(albums);
     }
 
     pub fn set_favorite_artists(&mut self, artists: Vec<ArtistInfo>) {
         self.favorite_artist_ids = artists.iter().map(|a| a.id.clone()).collect();
         self.saved_artists = Arc::new(artists);
+    }
+
+    /// Snapshot of currently loaded user library collections for read-only diffing.
+    pub fn library_snapshot(&self) -> LibrarySnapshot {
+        LibrarySnapshot {
+            playlists: (*self.user_playlists).clone(),
+            favorites: (*self.favorites).clone(),
+            saved_albums: (*self.saved_albums).clone(),
+            favorite_artists: (*self.saved_artists).clone(),
+            listening_history: self.recently_played.clone(),
+        }
+    }
+
+    /// Apply a freshly pulled read-only [`LibrarySnapshot`], mutating only collections
+    /// that actually changed so UI scroll positions remain stable.
+    pub fn apply_library_snapshot(&mut self, snap: LibrarySnapshot) -> LibraryDiff {
+        let diff = diff_library(&self.library_snapshot(), &snap);
+        if diff.playlists_changed {
+            self.user_playlists = Arc::new(snap.playlists);
+        }
+        if diff.favorites_changed {
+            self.set_favorites(snap.favorites);
+        }
+        if diff.saved_albums_changed {
+            self.set_saved_albums(snap.saved_albums);
+        }
+        if diff.favorite_artists_changed {
+            self.set_favorite_artists(snap.favorite_artists);
+        }
+        if diff.history_changed && !snap.listening_history.is_empty() {
+            self.recently_played = snap.listening_history;
+        }
+        diff
+    }
+
+    /// Evaluate a [`CloudWriteAction`] against `settings.cloud_write_policy`.
+    /// Pure helper so the Write Safety Gate is 100% unit-testable without a GPUI runtime.
+    pub fn evaluate_cloud_write(&mut self, action: CloudWriteAction) -> CloudWriteGateOutcome {
+        match self.settings.cloud_write_policy {
+            CloudWritePolicy::ReadOnly => {
+                self.status_banner = Some(
+                    "Read-only mode is active — cloud modifications are disabled (change in Settings)."
+                        .to_string(),
+                );
+                CloudWriteGateOutcome::BlockedReadOnly
+            }
+            CloudWritePolicy::AskEveryTime => {
+                self.pending_cloud_write = Some(action);
+                CloudWriteGateOutcome::NeedsConfirmation
+            }
+            CloudWritePolicy::AllowSilently => {
+                if action.is_destructive() {
+                    self.pending_cloud_write = Some(action);
+                    CloudWriteGateOutcome::NeedsConfirmation
+                } else {
+                    CloudWriteGateOutcome::ExecuteNow
+                }
+            }
+        }
+    }
+
+    /// Resolve `pending_cloud_write` with the user's chosen [`CloudWritePolicy`].
+    /// Returns `Some(action)` when the action should execute, or `None` if Read-Only was selected.
+    pub fn resolve_pending_cloud_write(
+        &mut self,
+        next_policy: CloudWritePolicy,
+    ) -> Option<CloudWriteAction> {
+        self.settings.cloud_write_policy = next_policy;
+        let pending = self.pending_cloud_write.take();
+        if next_policy == CloudWritePolicy::ReadOnly {
+            self.status_banner = Some(
+                "Read-only mode enabled — all Deezer cloud modifications are now disabled."
+                    .to_string(),
+            );
+            None
+        } else {
+            pending
+        }
     }
 
     pub fn track_sort(&self, scope: TrackListScope) -> TrackSort {
@@ -1052,6 +1279,7 @@ pub struct AppStore {
     queue_sync_pending_announce: bool,
     last_cloud_heartbeat_at: Instant,
     pending_resume_seek_ms: Option<u64>,
+    library_sync_inflight: Arc<AtomicBool>,
 }
 
 impl AppStore {
@@ -1186,11 +1414,13 @@ impl AppStore {
             queue_sync_pending_announce: false,
             last_cloud_heartbeat_at: Instant::now(),
             pending_resume_seek_ms: initial_resume_seek_ms,
+            library_sync_inflight: Arc::new(AtomicBool::new(false)),
         };
 
         store.start_audio_event_loop(cx);
         store.start_artwork_event_loop(cx);
         store.start_cloud_queue_poll_loop(cx);
+        store.start_library_sync_loop(cx);
         store.scan_local_downloads_async(cx);
 
         cx.spawn(async move |this, cx| {
@@ -1616,8 +1846,11 @@ impl AppStore {
         self.model.favorite_ids.clear();
         self.model.user_playlists = Arc::new(Vec::new());
         self.model.saved_albums = Arc::new(Vec::new());
+        self.model.saved_album_ids.clear();
         self.model.saved_artists = Arc::new(Vec::new());
         self.model.favorite_artist_ids.clear();
+        self.model.pending_cloud_write = None;
+        self.model.library_sync_status = LibrarySyncStatus::Idle;
         self.model.flow_tracks.clear();
         self.model.flow_active = false;
         self.model.flow_refetching = false;
@@ -1632,23 +1865,26 @@ impl AppStore {
             self.load_public_charts(cx);
             return;
         };
+        self.model.library_sync_status = LibrarySyncStatus::Syncing;
         let handle = self.tokio.clone();
         cx.spawn(async move |this, cx| {
             let res = handle
                 .spawn(async move {
-                    let (charts, flow, favs, playlists, fav_artists) = tokio::join!(
+                    let (charts, flow, favs, playlists, fav_albums, fav_artists, history) = tokio::join!(
                         client.charts("0"),
                         client.flow(),
                         client.favorites(),
                         client.playlists(),
+                        client.favorite_albums(),
                         client.favorite_artists(),
+                        client.listening_history(30),
                     );
-                    (charts, flow, favs, playlists, fav_artists)
+                    (charts, flow, favs, playlists, fav_albums, fav_artists, history)
                 })
                 .await;
 
             let _ = this.update(cx, |store, cx| {
-                if let Ok((charts, flow, favs, playlists, fav_artists)) = res {
+                if let Ok((charts, flow, favs, playlists, fav_albums, fav_artists, history)) = res {
                     if let Ok(ch) = charts {
                         store.model.charts = Some(ch);
                     }
@@ -1661,9 +1897,22 @@ impl AppStore {
                     if let Ok(pls) = playlists {
                         store.model.user_playlists = Arc::new(pls);
                     }
+                    if let Ok(albs) = fav_albums {
+                        store.model.set_saved_albums(albs);
+                    }
                     if let Ok(arts) = fav_artists {
                         store.model.set_favorite_artists(arts);
                     }
+                    if let Ok(hist) = history
+                        && !hist.is_empty()
+                    {
+                        store.model.recently_played = hist;
+                    }
+                    let now_unix = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    store.model.library_sync_status = LibrarySyncStatus::Synced { at_unix: now_unix };
                     cx.notify();
                 }
             });
@@ -1738,9 +1987,6 @@ impl AppStore {
                         store.model.detail_album.as_ref().map(|(a, _)| a.clone())
                     });
                     if let Some(a) = alb {
-                        if !store.model.saved_albums.iter().any(|x| x.id == a.id) {
-                            Arc::make_mut(&mut store.model.saved_albums).insert(0, a.clone());
-                        }
                         store.model.detail_album = Some((a, Arc::new(tracks)));
                     }
                 }
@@ -2346,7 +2592,9 @@ impl AppStore {
         let next_tid = self.model.queue.peek_next().map(|t| t.id.clone());
         let is_shuffle = self.model.queue.is_shuffled();
         let dur_ms = track.duration_ms;
-        let report_listen = self.model.settings.cloud_queue_sync && !tid.starts_with("local:");
+        let report_listen = self.model.settings.scrobble_listening_history
+            && self.model.settings.cloud_write_policy != CloudWritePolicy::ReadOnly
+            && !tid.starts_with("local:");
         let handle = self.tokio.clone();
 
         cx.spawn(async move |this, cx| {
@@ -2560,74 +2808,805 @@ impl AppStore {
         cx.notify();
     }
 
-    pub fn toggle_favorite(&mut self, track: Track, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let is_fav = self.model.favorite_ids.contains(&track.id);
-        let favs = Arc::make_mut(&mut self.model.favorites);
-        if is_fav {
-            self.model.favorite_ids.remove(&track.id);
-            favs.retain(|t| t.id != track.id);
-        } else {
-            self.model.favorite_ids.insert(track.id.clone());
-            let mut inserted = track.clone();
-            if inserted.added_at.is_none()
-                && let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH)
-            {
-                inserted.added_at = Some(d.as_secs() as i64);
-            }
-            favs.insert(0, inserted);
-        }
-        cx.notify();
+    // -------------------------------------------------------------------------
+    // Safe Cloud Library Pull Sync & Write Safety Gate
+    // -------------------------------------------------------------------------
 
+    fn start_library_sync_loop(&self, cx: &mut Context<Self>) {
         let handle = self.tokio.clone();
-        let tid = track.id;
-        cx.spawn(async move |_, _| {
-            let _ = handle
-                .spawn(async move {
-                    if is_fav {
-                        client.remove_favorite_track(&tid).await
-                    } else {
-                        client.add_favorite_track(&tid).await
+        cx.spawn(async move |this, cx| {
+            let mut elapsed_secs: u64 = 0;
+            loop {
+                let _ = handle
+                    .spawn(async { tokio::time::sleep(Duration::from_secs(15)).await })
+                    .await;
+                elapsed_secs = elapsed_secs.saturating_add(15);
+                let res = this.update(cx, |store, cx| {
+                    if !store.model.account.logged_in || !store.model.settings.library_auto_sync {
+                        return;
                     }
-                })
-                .await;
+                    let interval = store.model.settings.library_sync_interval_secs.clamp(30, 600);
+                    if elapsed_secs >= interval {
+                        elapsed_secs = 0;
+                        store.sync_library(false, cx);
+                    }
+                });
+                if res.is_err() {
+                    break;
+                }
+            }
         })
         .detach();
     }
 
-    pub fn toggle_favorite_artist(&mut self, artist: ArtistInfo, cx: &mut Context<Self>) {
+    /// Strictly read-only pull of Deezer playlists, favorites, saved albums, favorite artists,
+    /// and listening history. Never issues any write/POST mutation to Deezer.
+    pub fn sync_library(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let is_fav = self.model.favorite_artist_ids.contains(&artist.id);
-        let artists = Arc::make_mut(&mut self.model.saved_artists);
-        if is_fav {
-            self.model.favorite_artist_ids.remove(&artist.id);
-            artists.retain(|a| a.id != artist.id);
-        } else {
-            self.model.favorite_artist_ids.insert(artist.id.clone());
-            if !artists.iter().any(|a| a.id == artist.id) {
-                artists.insert(0, artist.clone());
-            }
+        if !self.model.account.logged_in {
+            return;
         }
-        cx.notify();
-
+        if self
+            .library_sync_inflight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        if force {
+            self.model.library_sync_status = LibrarySyncStatus::Syncing;
+            cx.notify();
+        }
+        let inflight = self.library_sync_inflight.clone();
         let handle = self.tokio.clone();
-        let aid = artist.id;
-        cx.spawn(async move |_, _| {
-            let _ = handle
+        cx.spawn(async move |this, cx| {
+            let res = handle
                 .spawn(async move {
-                    if is_fav {
-                        client.remove_favorite_artist(&aid).await
-                    } else {
-                        client.add_favorite_artist(&aid).await
-                    }
+                    let (playlists, favorites, saved_albums, favorite_artists, listening_history) = tokio::join!(
+                        client.playlists(),
+                        client.favorites(),
+                        client.favorite_albums(),
+                        client.favorite_artists(),
+                        client.listening_history(30),
+                    );
+                    (
+                        playlists,
+                        favorites,
+                        saved_albums,
+                        favorite_artists,
+                        listening_history,
+                    )
                 })
                 .await;
+            inflight.store(false, Ordering::Release);
+
+            let _ = this.update(cx, |store, cx| {
+                let Ok((playlists, favorites, saved_albums, favorite_artists, listening_history)) =
+                    res
+                else {
+                    return;
+                };
+
+                // Classify connectivity failure if all core pulls failed with NoNetwork.
+                let mut network_err: Option<String> = None;
+                let mut first_err: Option<String> = None;
+                for r in [
+                    playlists.as_ref().err(),
+                    favorites.as_ref().err(),
+                    saved_albums.as_ref().err(),
+                    favorite_artists.as_ref().err(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if r.is_no_network() {
+                        network_err.get_or_insert_with(|| r.to_string());
+                    } else {
+                        first_err.get_or_insert_with(|| r.to_string());
+                    }
+                }
+
+                let cur_snap = store.model.library_snapshot();
+                let next_snap = LibrarySnapshot {
+                    playlists: playlists.unwrap_or(cur_snap.playlists),
+                    favorites: favorites.unwrap_or(cur_snap.favorites),
+                    saved_albums: saved_albums.unwrap_or(cur_snap.saved_albums),
+                    favorite_artists: favorite_artists.unwrap_or(cur_snap.favorite_artists),
+                    listening_history: listening_history.unwrap_or(cur_snap.listening_history),
+                };
+
+                let diff = store.model.apply_library_snapshot(next_snap);
+
+                // If the user currently has a playlist open and its remote checksum/count/title
+                // changed, refresh its tracks seamlessly without jumping navigation.
+                if let Route::PlaylistDetail(open_id) = store.model.nav.current().clone()
+                    && (force || diff.changed_playlist_ids.contains(&open_id))
+                    && let Some(updated_pl) = store
+                        .model
+                        .user_playlists
+                        .iter()
+                        .find(|p| p.id == open_id)
+                        .cloned()
+                {
+                    store.refresh_open_playlist_tracks(updated_pl, cx);
+                }
+
+                if let Some(_net) = network_err
+                    && !diff.any_changed()
+                {
+                    store.model.library_sync_status = LibrarySyncStatus::Offline;
+                } else if let Some(err) = first_err
+                    && !diff.any_changed()
+                {
+                    store.model.library_sync_status = LibrarySyncStatus::Error(err);
+                } else {
+                    let now_unix = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    store.model.library_sync_status =
+                        LibrarySyncStatus::Synced { at_unix: now_unix };
+                }
+
+                if force || diff.any_changed() {
+                    cx.notify();
+                }
+            });
         })
         .detach();
+    }
+
+    fn refresh_open_playlist_tracks(&mut self, playlist: Playlist, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let pid = playlist.id.clone();
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.playlist_tracks(&pid).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                if let Ok(Ok(tracks)) = res
+                    && matches!(store.model.nav.current(), Route::PlaylistDetail(id) if id == &playlist.id)
+                {
+                    store.model.detail_playlist = Some((playlist, Arc::new(tracks)));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_cloud_write_policy(&mut self, policy: CloudWritePolicy, cx: &mut Context<Self>) {
+        self.model.settings.cloud_write_policy = policy;
+        if policy == CloudWritePolicy::ReadOnly {
+            self.model.pending_cloud_write = None;
+            self.model.show_new_playlist_input = false;
+            if matches!(
+                self.model.overlay,
+                OverlayState::AddToPlaylistPicker(_) | OverlayState::RenamePlaylistModal(_)
+            ) {
+                self.model.overlay = OverlayState::None;
+            }
+        }
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn toggle_library_auto_sync(&mut self, cx: &mut Context<Self>) {
+        self.model.settings.library_auto_sync = !self.model.settings.library_auto_sync;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn set_library_sync_interval(&mut self, secs: u64, cx: &mut Context<Self>) {
+        self.model.settings.library_sync_interval_secs = secs.clamp(30, 600);
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn toggle_scrobble_listening_history(&mut self, cx: &mut Context<Self>) {
+        if self.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly {
+            self.model.status_banner = Some(
+                "Read-only mode is active — disable Read-only mode to report listening history."
+                    .to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        self.model.settings.scrobble_listening_history =
+            !self.model.settings.scrobble_listening_history;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn open_add_to_playlist_picker(&mut self, track: Track, cx: &mut Context<Self>) {
+        if self.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly {
+            self.model.status_banner = Some(
+                "Read-only mode is active — cloud modifications are disabled (change in Settings)."
+                    .to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        self.model.overlay = OverlayState::AddToPlaylistPicker(Box::new(track));
+        cx.notify();
+    }
+
+    pub fn open_rename_playlist(&mut self, playlist: Playlist, cx: &mut Context<Self>) {
+        if self.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly {
+            self.model.status_banner = Some(
+                "Read-only mode is active — cloud modifications are disabled (change in Settings)."
+                    .to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        if !playlist.is_editable_by(&self.model.account.user_id) {
+            self.model.status_banner = Some(
+                "Only playlists you own (excluding Loved tracks) can be renamed.".to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        self.model.rename_playlist_input = playlist.name.clone();
+        self.model.overlay = OverlayState::RenamePlaylistModal(Box::new(playlist));
+        cx.notify();
+    }
+
+    /// Single choke point for EVERY cloud-modifying action in `deezrs`.
+    /// No view or helper may dispatch a Deezer write endpoint without passing through here.
+    pub fn request_cloud_write(&mut self, action: CloudWriteAction, cx: &mut Context<Self>) {
+        if self.client.is_none() || !self.model.account.logged_in {
+            self.model.status_banner = Some("Sign in with a Deezer ARL to modify your library.".to_string());
+            cx.notify();
+            return;
+        }
+        // Pre-flight UI ownership guard before even opening the confirmation modal.
+        let uid = self.model.account.user_id.clone();
+        match &action {
+            CloudWriteAction::AddTrackToPlaylist { playlist, .. }
+            | CloudWriteAction::RemoveTrackFromPlaylist { playlist, .. }
+            | CloudWriteAction::ReorderPlaylistTrack { playlist, .. }
+            | CloudWriteAction::RenamePlaylist { playlist, .. }
+            | CloudWriteAction::DeletePlaylist { playlist }
+                if !playlist.is_editable_by(&uid) =>
+            {
+                self.model.status_banner = Some(if playlist.is_loved_track {
+                    "The special Loved tracks playlist is protected from playlist edits."
+                        .to_string()
+                } else {
+                    "Cannot modify a playlist you do not own.".to_string()
+                });
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+
+        match self.model.evaluate_cloud_write(action.clone()) {
+            CloudWriteGateOutcome::BlockedReadOnly | CloudWriteGateOutcome::NeedsConfirmation => {
+                cx.notify();
+            }
+            CloudWriteGateOutcome::ExecuteNow => {
+                self.execute_cloud_write(action, cx);
+            }
+        }
+    }
+
+    /// Confirm the pending Safety Modal choice (`AskEveryTime`, `AllowSilently`, or `ReadOnly`).
+    pub fn confirm_pending_cloud_write(
+        &mut self,
+        next_policy: CloudWritePolicy,
+        cx: &mut Context<Self>,
+    ) {
+        let maybe_action = self.model.resolve_pending_cloud_write(next_policy);
+        if next_policy == CloudWritePolicy::ReadOnly {
+            self.model.show_new_playlist_input = false;
+            if matches!(
+                self.model.overlay,
+                OverlayState::AddToPlaylistPicker(_) | OverlayState::RenamePlaylistModal(_)
+            ) {
+                self.model.overlay = OverlayState::None;
+            }
+        }
+        self.persist_settings();
+        if let Some(action) = maybe_action {
+            self.execute_cloud_write(action, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn cancel_pending_cloud_write(&mut self, cx: &mut Context<Self>) {
+        self.model.pending_cloud_write = None;
+        cx.notify();
+    }
+
+    fn execute_cloud_write(&mut self, action: CloudWriteAction, cx: &mut Context<Self>) {
+        if self.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let handle = self.tokio.clone();
+
+        match action {
+            CloudWriteAction::ToggleFavoriteTrack { track, add } => {
+                let prev_favs = self.model.favorites.clone();
+                let prev_ids = self.model.favorite_ids.clone();
+                let favs = Arc::make_mut(&mut self.model.favorites);
+                if add {
+                    self.model.favorite_ids.insert(track.id.clone());
+                    if !favs.iter().any(|t| t.id == track.id) {
+                        let mut inserted = (*track).clone();
+                        if inserted.added_at.is_none()
+                            && let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH)
+                        {
+                            inserted.added_at = Some(d.as_secs() as i64);
+                        }
+                        favs.insert(0, inserted);
+                    }
+                } else {
+                    self.model.favorite_ids.remove(&track.id);
+                    favs.retain(|t| t.id != track.id);
+                }
+                cx.notify();
+
+                let tid = track.id.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            if add {
+                                client.add_favorite_track(&tid).await
+                            } else {
+                                client.remove_favorite_track(&tid).await
+                            }
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        if let Ok(Err(err)) = res {
+                            store.model.favorites = prev_favs;
+                            store.model.favorite_ids = prev_ids;
+                            store.model.status_banner =
+                                Some(format!("Failed to update Favourite tracks: {err}"));
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+
+            CloudWriteAction::ToggleFavoriteAlbum { album, add } => {
+                let prev_albums = self.model.saved_albums.clone();
+                let prev_ids = self.model.saved_album_ids.clone();
+                let albums = Arc::make_mut(&mut self.model.saved_albums);
+                if add {
+                    self.model.saved_album_ids.insert(album.id.clone());
+                    if !albums.iter().any(|a| a.id == album.id) {
+                        albums.insert(0, (*album).clone());
+                    }
+                } else {
+                    self.model.saved_album_ids.remove(&album.id);
+                    albums.retain(|a| a.id != album.id);
+                }
+                cx.notify();
+
+                let aid = album.id.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            if add {
+                                client.add_favorite_album(&aid).await
+                            } else {
+                                client.remove_favorite_album(&aid).await
+                            }
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        if let Ok(Err(err)) = res {
+                            store.model.saved_albums = prev_albums;
+                            store.model.saved_album_ids = prev_ids;
+                            store.model.status_banner =
+                                Some(format!("Failed to update saved albums: {err}"));
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+
+            CloudWriteAction::ToggleFavoriteArtist { artist, add } => {
+                let prev_artists = self.model.saved_artists.clone();
+                let prev_ids = self.model.favorite_artist_ids.clone();
+                let artists = Arc::make_mut(&mut self.model.saved_artists);
+                if add {
+                    self.model.favorite_artist_ids.insert(artist.id.clone());
+                    if !artists.iter().any(|a| a.id == artist.id) {
+                        artists.insert(0, (*artist).clone());
+                    }
+                } else {
+                    self.model.favorite_artist_ids.remove(&artist.id);
+                    artists.retain(|a| a.id != artist.id);
+                }
+                cx.notify();
+
+                let aid = artist.id.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            if add {
+                                client.add_favorite_artist(&aid).await
+                            } else {
+                                client.remove_favorite_artist(&aid).await
+                            }
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        if let Ok(Err(err)) = res {
+                            store.model.saved_artists = prev_artists;
+                            store.model.favorite_artist_ids = prev_ids;
+                            store.model.status_banner =
+                                Some(format!("Failed to update favourite artists: {err}"));
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+
+            CloudWriteAction::CreatePlaylist { title, track_ids } => {
+                self.model.new_playlist_title.clear();
+                self.model.show_new_playlist_input = false;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            let id = client.create_playlist(&title, &track_ids).await?;
+                            let pls = client.playlists().await?;
+                            Ok::<_, DeezerError>((id, pls))
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        match res {
+                            Ok(Ok((_, pls))) => {
+                                store.model.user_playlists = Arc::new(pls);
+                                store.model.status_banner = Some("Playlist created.".to_string());
+                            }
+                            Ok(Err(err)) => {
+                                store.model.status_banner =
+                                    Some(format!("Failed to create playlist: {err}"));
+                            }
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+
+            CloudWriteAction::AddTrackToPlaylist { playlist, track } => {
+                // Avoid accidental duplicate if this playlist is currently loaded in detail view.
+                if let Some((ref open_pl, ref open_tracks)) = self.model.detail_playlist
+                    && open_pl.id == playlist.id
+                    && open_tracks.iter().any(|t| t.id == track.id)
+                {
+                    self.model.status_banner = Some(format!(
+                        "\"{}\" is already in \"{}\".",
+                        track.name, playlist.name
+                    ));
+                    cx.notify();
+                    return;
+                }
+                let pid = playlist.id.clone();
+                let pname = playlist.name.clone();
+                let tid = track.id.clone();
+                let tname = track.name.clone();
+                if matches!(self.model.overlay, OverlayState::AddToPlaylistPicker(_)) {
+                    self.model.overlay = OverlayState::None;
+                }
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            client.add_to_playlist(&pid, &tid).await?;
+                            let pls = client.playlists().await.ok();
+                            Ok::<_, DeezerError>((pid, pls))
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        match res {
+                            Ok(Ok((pid, pls))) => {
+                                if let Some(pls) = pls {
+                                    store.model.user_playlists = Arc::new(pls);
+                                }
+                                if let Some(updated_pl) = store
+                                    .model
+                                    .user_playlists
+                                    .iter()
+                                    .find(|p| p.id == pid)
+                                    .cloned()
+                                    && matches!(store.model.nav.current(), Route::PlaylistDetail(id) if id == &pid)
+                                {
+                                    store.refresh_open_playlist_tracks(updated_pl, cx);
+                                }
+                                store.model.status_banner =
+                                    Some(format!("Added \"{tname}\" to \"{pname}\"."));
+                            }
+                            Ok(Err(err)) => {
+                                store.model.status_banner =
+                                    Some(format!("Failed to add track to playlist: {err}"));
+                            }
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+
+            CloudWriteAction::RemoveTrackFromPlaylist { playlist, track } => {
+                let prev_detail = self.model.detail_playlist.clone();
+                if let Some((ref mut pl, ref mut tracks_arc)) = self.model.detail_playlist
+                    && pl.id == playlist.id
+                {
+                    Arc::make_mut(tracks_arc).retain(|t| t.id != track.id);
+                    pl.track_count = tracks_arc.len() as u32;
+                }
+                if matches!(self.model.overlay, OverlayState::TrackContextMenu(_)) {
+                    self.model.overlay = OverlayState::None;
+                }
+                cx.notify();
+
+                let pid = playlist.id.clone();
+                let pname = playlist.name.clone();
+                let tid = track.id.clone();
+                let tname = track.name.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            client.remove_from_playlist(&pid, &tid).await?;
+                            let pls = client.playlists().await.ok();
+                            Ok::<_, DeezerError>(pls)
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        match res {
+                            Ok(Ok(pls)) => {
+                                if let Some(pls) = pls {
+                                    store.model.user_playlists = Arc::new(pls);
+                                }
+                                store.model.status_banner =
+                                    Some(format!("Removed \"{tname}\" from \"{pname}\"."));
+                            }
+                            Ok(Err(err)) => {
+                                store.model.detail_playlist = prev_detail;
+                                store.model.status_banner =
+                                    Some(format!("Failed to remove track: {err}"));
+                            }
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+
+            CloudWriteAction::ReorderPlaylistTrack { playlist, from, to } => {
+                // Only reorder the full, unfiltered, unsorted playlist currently loaded.
+                if !self.model.detail_filter.trim().is_empty()
+                    || self.model.playlist_sort.key != TrackSortKey::Default
+                {
+                    self.model.status_banner = Some(
+                        "Clear search filter and switch to Default order before reordering tracks."
+                            .to_string(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                let prev_detail = self.model.detail_playlist.clone();
+                let Some((ref open_pl, ref mut open_tracks_arc)) = self.model.detail_playlist
+                else {
+                    return;
+                };
+                if open_pl.id != playlist.id {
+                    return;
+                }
+                let len = open_tracks_arc.len();
+                if from >= len || to >= len || from == to {
+                    return;
+                }
+                let tracks_mut = Arc::make_mut(open_tracks_arc);
+                let moved = tracks_mut.remove(from);
+                tracks_mut.insert(to, moved);
+                let new_ids: Vec<String> = tracks_mut.iter().map(|t| t.id.clone()).collect();
+                let expected_checksum = if playlist.checksum.is_empty() {
+                    None
+                } else {
+                    Some(playlist.checksum.clone())
+                };
+                cx.notify();
+
+                let pid = playlist.id.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            client
+                                .reorder_playlist_checked(
+                                    &pid,
+                                    expected_checksum.as_deref(),
+                                    &new_ids,
+                                )
+                                .await?;
+                            let meta = client.playlist_meta(&pid).await.ok();
+                            let pls = client.playlists().await.ok();
+                            Ok::<_, DeezerError>((meta, pls))
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        match res {
+                            Ok(Ok((meta, pls))) => {
+                                if let Some(pls) = pls {
+                                    store.model.user_playlists = Arc::new(pls);
+                                }
+                                if let Some(m) = meta
+                                    && let Some((ref mut pl, _)) = store.model.detail_playlist
+                                    && pl.id == m.id
+                                {
+                                    *pl = m;
+                                }
+                            }
+                            Ok(Err(err)) => {
+                                store.model.detail_playlist = prev_detail;
+                                let is_conflict = matches!(err, DeezerError::PlaylistConflict { .. });
+                                store.model.status_banner = Some(err.to_string());
+                                if is_conflict {
+                                    store.sync_library(true, cx);
+                                }
+                            }
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+
+            CloudWriteAction::RenamePlaylist {
+                playlist,
+                new_title,
+            } => {
+                let trimmed = new_title.trim().to_string();
+                if trimmed.is_empty() {
+                    return;
+                }
+                let prev_pls = self.model.user_playlists.clone();
+                let prev_detail = self.model.detail_playlist.clone();
+                for p in Arc::make_mut(&mut self.model.user_playlists) {
+                    if p.id == playlist.id {
+                        p.name = trimmed.clone();
+                    }
+                }
+                if let Some((ref mut pl, _)) = self.model.detail_playlist
+                    && pl.id == playlist.id
+                {
+                    pl.name = trimmed.clone();
+                }
+                self.model.overlay = OverlayState::None;
+                cx.notify();
+
+                let pid = playlist.id.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            client.rename_playlist(&pid, &trimmed).await?;
+                            let pls = client.playlists().await.ok();
+                            Ok::<_, DeezerError>(pls)
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        match res {
+                            Ok(Ok(pls)) => {
+                                if let Some(pls) = pls {
+                                    store.model.user_playlists = Arc::new(pls);
+                                }
+                                store.model.status_banner = Some("Playlist renamed.".to_string());
+                            }
+                            Ok(Err(err)) => {
+                                store.model.user_playlists = prev_pls;
+                                store.model.detail_playlist = prev_detail;
+                                store.model.status_banner =
+                                    Some(format!("Failed to rename playlist: {err}"));
+                            }
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+
+            CloudWriteAction::DeletePlaylist { playlist } => {
+                let prev_pls = self.model.user_playlists.clone();
+                let prev_detail = self.model.detail_playlist.clone();
+                Arc::make_mut(&mut self.model.user_playlists).retain(|p| p.id != playlist.id);
+                if matches!(self.model.nav.current(), Route::PlaylistDetail(id) if id == &playlist.id)
+                {
+                    self.model.detail_playlist = None;
+                    self.model.nav.navigate(Route::Playlists);
+                }
+                cx.notify();
+
+                let pid = playlist.id.clone();
+                let pname = playlist.name.clone();
+                cx.spawn(async move |this, cx| {
+                    let res = handle
+                        .spawn(async move {
+                            client.delete_playlist(&pid).await?;
+                            let pls = client.playlists().await.ok();
+                            Ok::<_, DeezerError>(pls)
+                        })
+                        .await;
+                    let _ = this.update(cx, |store, cx| {
+                        match res {
+                            Ok(Ok(pls)) => {
+                                if let Some(pls) = pls {
+                                    store.model.user_playlists = Arc::new(pls);
+                                }
+                                store.model.status_banner =
+                                    Some(format!("Deleted playlist \"{pname}\"."));
+                            }
+                            Ok(Err(err)) => {
+                                store.model.user_playlists = prev_pls;
+                                store.model.detail_playlist = prev_detail;
+                                store.model.status_banner =
+                                    Some(format!("Failed to delete playlist: {err}"));
+                            }
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    pub fn toggle_favorite(&mut self, track: Track, cx: &mut Context<Self>) {
+        let add = !self.model.favorite_ids.contains(&track.id);
+        self.request_cloud_write(
+            CloudWriteAction::ToggleFavoriteTrack {
+                track: Box::new(track),
+                add,
+            },
+            cx,
+        );
+    }
+
+    pub fn toggle_favorite_album(&mut self, album: Album, cx: &mut Context<Self>) {
+        let add = !self.model.saved_album_ids.contains(&album.id);
+        self.request_cloud_write(
+            CloudWriteAction::ToggleFavoriteAlbum {
+                album: Box::new(album),
+                add,
+            },
+            cx,
+        );
+    }
+
+    pub fn toggle_favorite_artist(&mut self, artist: ArtistInfo, cx: &mut Context<Self>) {
+        let add = !self.model.favorite_artist_ids.contains(&artist.id);
+        self.request_cloud_write(
+            CloudWriteAction::ToggleFavoriteArtist {
+                artist: Box::new(artist),
+                add,
+            },
+            cx,
+        );
     }
 
     pub fn create_playlist(&mut self, title: String, cx: &mut Context<Self>) {
@@ -2635,28 +3614,85 @@ impl AppStore {
         if trimmed.is_empty() {
             return;
         }
-        let Some(client) = self.client.clone() else {
+        self.request_cloud_write(
+            CloudWriteAction::CreatePlaylist {
+                title: trimmed,
+                track_ids: Vec::new(),
+            },
+            cx,
+        );
+    }
+
+    pub fn add_track_to_playlist(
+        &mut self,
+        playlist: Playlist,
+        track: Track,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_cloud_write(
+            CloudWriteAction::AddTrackToPlaylist {
+                playlist: Box::new(playlist),
+                track: Box::new(track),
+            },
+            cx,
+        );
+    }
+
+    pub fn remove_track_from_playlist(
+        &mut self,
+        playlist: Playlist,
+        track: Track,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_cloud_write(
+            CloudWriteAction::RemoveTrackFromPlaylist {
+                playlist: Box::new(playlist),
+                track: Box::new(track),
+            },
+            cx,
+        );
+    }
+
+    pub fn reorder_playlist_track(
+        &mut self,
+        playlist: Playlist,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_cloud_write(
+            CloudWriteAction::ReorderPlaylistTrack {
+                playlist: Box::new(playlist),
+                from,
+                to,
+            },
+            cx,
+        );
+    }
+
+    pub fn rename_playlist(&mut self, playlist: Playlist, new_title: String, cx: &mut Context<Self>) {
+        let trimmed = new_title.trim().to_string();
+        if trimmed.is_empty() || trimmed == playlist.name {
+            self.model.overlay = OverlayState::None;
+            cx.notify();
             return;
-        };
-        self.model.new_playlist_title.clear();
-        self.model.show_new_playlist_input = false;
-        let handle = self.tokio.clone();
-        cx.spawn(async move |this, cx| {
-            let res = handle
-                .spawn(async move {
-                    let id = client.create_playlist(&trimmed, &[]).await?;
-                    let pls = client.playlists().await?;
-                    Ok::<_, DeezerError>((id, pls))
-                })
-                .await;
-            let _ = this.update(cx, |store, cx| {
-                if let Ok(Ok((_, pls))) = res {
-                    store.model.user_playlists = Arc::new(pls);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        }
+        self.request_cloud_write(
+            CloudWriteAction::RenamePlaylist {
+                playlist: Box::new(playlist),
+                new_title: trimmed,
+            },
+            cx,
+        );
+    }
+
+    pub fn delete_playlist(&mut self, playlist: Playlist, cx: &mut Context<Self>) {
+        self.request_cloud_write(
+            CloudWriteAction::DeletePlaylist {
+                playlist: Box::new(playlist),
+            },
+            cx,
+        );
     }
 
     // -------------------------------------------------------------------------

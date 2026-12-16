@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use deezer_audio::dsp::{EQ_BANDS, EqPreset};
 use deezer_core::models::{AudioQuality, DownloadQuality};
 use deezer_core::queue::RepeatMode;
-use deezer_ui::{PlatformCapabilities, ThemePreset, UiSettings};
+use deezer_ui::{CloudWritePolicy, PlatformCapabilities, ThemePreset, UiSettings};
 use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,10 @@ pub struct DesktopConfig {
     pub connect_port: u16,
     pub connect_token: String,
     pub cloud_queue_sync: bool,
+    pub cloud_write_policy: String,
+    pub library_auto_sync: bool,
+    pub library_sync_interval_secs: u64,
+    pub scrobble_listening_history: bool,
     pub window_width: f32,
     pub window_height: f32,
 }
@@ -84,6 +88,10 @@ impl Default for DesktopConfig {
             connect_port: ui.connect_port,
             connect_token: ui.connect_token,
             cloud_queue_sync: ui.cloud_queue_sync,
+            cloud_write_policy: ui.cloud_write_policy.as_str().to_string(),
+            library_auto_sync: ui.library_auto_sync,
+            library_sync_interval_secs: ui.library_sync_interval_secs,
+            scrobble_listening_history: ui.scrobble_listening_history,
             window_width: 1280.0,
             window_height: 820.0,
         }
@@ -136,6 +144,10 @@ impl DesktopConfig {
             connect_port: self.connect_port,
             connect_token: self.connect_token.clone(),
             cloud_queue_sync: self.cloud_queue_sync,
+            cloud_write_policy: CloudWritePolicy::parse(&self.cloud_write_policy),
+            library_auto_sync: self.library_auto_sync,
+            library_sync_interval_secs: self.library_sync_interval_secs.clamp(30, 600),
+            scrobble_listening_history: self.scrobble_listening_history,
         }
     }
 
@@ -171,6 +183,10 @@ impl DesktopConfig {
         self.connect_port = ui.connect_port;
         self.connect_token = ui.connect_token.clone();
         self.cloud_queue_sync = ui.cloud_queue_sync;
+        self.cloud_write_policy = ui.cloud_write_policy.as_str().to_string();
+        self.library_auto_sync = ui.library_auto_sync;
+        self.library_sync_interval_secs = ui.library_sync_interval_secs.clamp(30, 600);
+        self.scrobble_listening_history = ui.scrobble_listening_history;
     }
 }
 
@@ -331,6 +347,10 @@ mod tests {
         assert!(cfg.bitrate_fallback);
         assert!(cfg.isrc_fallback);
         assert!(cfg.dark_mode);
+        assert_eq!(cfg.cloud_write_policy, "ask");
+        assert!(cfg.library_auto_sync);
+        assert_eq!(cfg.library_sync_interval_secs, 90);
+        assert!(!cfg.scrobble_listening_history);
         assert_eq!(cfg.window_width, 1280.0);
         assert_eq!(cfg.window_height, 820.0);
     }
@@ -362,6 +382,10 @@ mod tests {
         settings.connect_auth_mode = "session".to_string();
         settings.connect_port = 7699;
         settings.cloud_queue_sync = false;
+        settings.cloud_write_policy = CloudWritePolicy::ReadOnly;
+        settings.library_auto_sync = false;
+        settings.library_sync_interval_secs = 300;
+        settings.scrobble_listening_history = true;
         plat.save_settings(&settings).expect("save settings");
 
         let reloaded = plat.load_settings();
@@ -374,6 +398,10 @@ mod tests {
         assert_eq!(reloaded.connect_auth_mode, "session");
         assert_eq!(reloaded.connect_port, 7699);
         assert!(!reloaded.cloud_queue_sync);
+        assert_eq!(reloaded.cloud_write_policy, CloudWritePolicy::ReadOnly);
+        assert!(!reloaded.library_auto_sync);
+        assert_eq!(reloaded.library_sync_interval_secs, 300);
+        assert!(reloaded.scrobble_listening_history);
 
         #[cfg(unix)]
         {

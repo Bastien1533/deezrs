@@ -503,8 +503,24 @@ pub struct Playlist {
     pub id: String,
     pub name: String,
     pub owner: String,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub is_loved_track: bool,
+    #[serde(default)]
+    pub checksum: String,
+    #[serde(default)]
+    pub date_mod: String,
     pub track_count: u32,
     pub artwork_url: String,
+}
+
+impl Playlist {
+    /// True when `user_id` owns this playlist and it is NOT the protected
+    /// special "Loved tracks" playlist.
+    pub fn is_editable_by(&self, user_id: &str) -> bool {
+        !self.is_loved_track && !user_id.is_empty() && self.owner_id == user_id
+    }
 }
 
 /// Public REST `/chart` response.

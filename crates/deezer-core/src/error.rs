@@ -108,6 +108,16 @@ pub enum DeezerError {
     /// Invalid caller input (e.g. malformed profile ID, empty cache dir).
     #[error("invalid input: {0}")]
     InvalidInput(String),
+
+    /// A cloud-modifying action was rejected by pre-flight safety guards
+    /// (e.g. non-owned playlist, protected Loved tracks playlist, invalid reorder permutation).
+    #[error("write blocked by safety guard: {reason}")]
+    WriteGuardRejected { reason: String },
+
+    /// Playlist changed remotely on another Deezer client since it was loaded;
+    /// aborting edit to prevent overwriting remote changes.
+    #[error("playlist {playlist_id} changed on another Deezer client — refresh before editing")]
+    PlaylistConflict { playlist_id: String },
 }
 
 impl DeezerError {

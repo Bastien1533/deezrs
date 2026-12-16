@@ -15,9 +15,10 @@ use gpui::{
 use crate::artwork::select_cover_tier;
 use crate::icons::{FilledIcon, Icon, IconName};
 use crate::layout::Breakpoint;
-use crate::state::{AppStore, OverlayState, Route};
+use crate::platform::CloudWritePolicy;
+use crate::state::{AppStore, CloudWriteAction, OverlayState, Route};
 use crate::theme::{ThemeTokens, quality_badge};
-use crate::views::components::{cover_box, icon_button, pill_button_icon};
+use crate::views::components::{cover_box, icon_button, pill_button, pill_button_icon};
 use crate::views::player_bar::PlayerBarView;
 use crate::views::{
     artist, connect, detail, downloads, home, library, login, player_bar, queue_overlay, search,
@@ -31,6 +32,7 @@ pub enum ActiveInput {
     Search,
     DetailFilter,
     NewPlaylist,
+    RenamePlaylist,
     Arl,
     FolderTemplate,
     TrackTemplate,
@@ -49,7 +51,12 @@ impl RootView {
         let store_for_act = store.clone();
         cx.observe_window_activation(window, move |_, window, cx| {
             if window.is_window_active() {
-                store_for_act.update(cx, |s, cx| s.pull_cloud_queue_once(false, cx));
+                store_for_act.update(cx, |s, cx| {
+                    s.pull_cloud_queue_once(false, cx);
+                    if s.model.settings.library_auto_sync {
+                        s.sync_library(false, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -93,6 +100,7 @@ impl RootView {
                 ActiveInput::Search => &mut s.model.search_query,
                 ActiveInput::DetailFilter => &mut s.model.detail_filter,
                 ActiveInput::NewPlaylist => &mut s.model.new_playlist_title,
+                ActiveInput::RenamePlaylist => &mut s.model.rename_playlist_input,
                 ActiveInput::Arl => &mut s.model.arl_input,
                 ActiveInput::FolderTemplate => &mut s.model.settings.folder_template,
                 ActiveInput::TrackTemplate => &mut s.model.settings.track_template,
@@ -134,6 +142,22 @@ impl RootView {
                 let title = self.store.read(cx).model.new_playlist_title.clone();
                 if !title.trim().is_empty() {
                     self.store.update(cx, |s, cx| s.create_playlist(title, cx));
+                }
+            }
+            ActiveInput::RenamePlaylist => {
+                let (pl, title) = {
+                    let s = self.store.read(cx);
+                    let pl = match &s.model.overlay {
+                        OverlayState::RenamePlaylistModal(pl) => Some((**pl).clone()),
+                        _ => None,
+                    };
+                    (pl, s.model.rename_playlist_input.clone())
+                };
+                if let Some(pl) = pl
+                    && !title.trim().is_empty()
+                {
+                    self.active_input = ActiveInput::None;
+                    self.store.update(cx, |s, cx| s.rename_playlist(pl, title, cx));
                 }
             }
             ActiveInput::FolderTemplate | ActiveInput::TrackTemplate => {
@@ -181,8 +205,12 @@ impl RootView {
             "escape" => {
                 self.active_input = ActiveInput::None;
                 self.store.update(cx, |s, cx| {
-                    s.model.overlay = OverlayState::None;
-                    cx.notify();
+                    if s.model.pending_cloud_write.is_some() {
+                        s.cancel_pending_cloud_write(cx);
+                    } else {
+                        s.model.overlay = OverlayState::None;
+                        cx.notify();
+                    }
                 });
                 return;
             }
@@ -249,6 +277,8 @@ impl Render for RootView {
             connect_active,
             cloud_conflict_device,
             cloud_conflict_tracks,
+            pending_cloud_write,
+            write_policy,
         ) = {
             let s = self.store.read(cx);
             let active_dl = s.model.downloads.iter().filter(|d| !d.finished).count();
@@ -271,6 +301,8 @@ impl Render for RootView {
                 s.model.connect_active_device.clone(),
                 s.model.queue_sync_conflict_device.clone(),
                 s.model.queue_sync_conflict_track_count,
+                s.model.pending_cloud_write.clone(),
+                s.model.settings.cloud_write_policy,
             )
         };
 
@@ -448,7 +480,21 @@ impl Render for RootView {
             OverlayState::TrackContextMenu(track) => {
                 shell = shell.child(animate_overlay(
                     "ov-ctx",
-                    render_track_context_menu(&track, &theme, &store),
+                    render_track_context_menu(&track, &theme, &store, cx),
+                    reduced_motion,
+                ));
+            }
+            OverlayState::AddToPlaylistPicker(track) => {
+                shell = shell.child(animate_overlay(
+                    "ov-add-pl",
+                    render_add_to_playlist_picker(&track, &theme, &store, cx),
+                    reduced_motion,
+                ));
+            }
+            OverlayState::RenamePlaylistModal(playlist) => {
+                shell = shell.child(animate_overlay(
+                    "ov-rename-pl",
+                    render_rename_playlist_modal(&playlist, active_input, &theme, &store, cx),
                     reduced_motion,
                 ));
             }
@@ -478,6 +524,14 @@ impl Render for RootView {
                     reduced_motion,
                 ));
             }
+        }
+
+        if let Some(action) = pending_cloud_write {
+            shell = shell.child(animate_overlay(
+                "ov-cloud-write-safety",
+                render_cloud_write_safety_modal(&action, write_policy, &theme, &store),
+                reduced_motion,
+            ));
         }
 
         shell
@@ -584,6 +638,8 @@ fn render_sidebar(
     let store_fwd = store.clone();
     let store_collapse = store.clone();
     let store_new_pl = store.clone();
+    let store_lib_sync = store.clone();
+    let read_only = store.read(cx).model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly;
 
     let nav_item = |id: &'static str, icon: Icon, label: &'static str, target: Route, badge: Option<usize>| {
         let active = *route == target;
@@ -771,9 +827,28 @@ fn render_sidebar(
                         div()
                             .px(px(12.0))
                             .py(px(4.0))
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child("LIBRARY"),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text_muted)
+                                    .child("LIBRARY"),
+                            )
+                            .child(
+                                icon_button(
+                                    "nav-lib-sync",
+                                    IconName::RefreshCw,
+                                    22.0,
+                                    false,
+                                    theme,
+                                )
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    store_lib_sync.update(cx, |s, cx| s.sync_library(true, cx));
+                                }),
+                            ),
                     )
                 })
                 .child(nav_item(
@@ -836,10 +911,21 @@ fn render_sidebar(
                             )
                             .child(
                                 icon_button("sidebar-new-pl", IconName::Plus, 24.0, false, theme)
+                                    .when(read_only, |b| b.opacity(0.4))
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         store_new_pl.update(cx, |s, cx| {
-                                            s.model.show_new_playlist_input = true;
-                                            s.navigate(Route::Playlists, cx);
+                                            if s.model.settings.cloud_write_policy
+                                                == CloudWritePolicy::ReadOnly
+                                            {
+                                                s.model.status_banner = Some(
+                                                    "Read-only mode is active — cloud modifications are disabled (change in Settings)."
+                                                        .to_string(),
+                                                );
+                                                cx.notify();
+                                            } else {
+                                                s.model.show_new_playlist_input = true;
+                                                s.navigate(Route::Playlists, cx);
+                                            }
                                         });
                                     }),
                             ),
@@ -1446,13 +1532,33 @@ fn render_track_context_menu(
     track: &Track,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
 ) -> AnyElement {
+    let (editable_open_playlist, read_only) = {
+        let s = store.read(cx);
+        let uid = s.model.account.user_id.as_str();
+        let pl = match (s.model.nav.current(), &s.model.detail_playlist) {
+            (Route::PlaylistDetail(pid), Some((pl, _)))
+                if &pl.id == pid && pl.is_editable_by(uid) =>
+            {
+                Some(pl.clone())
+            }
+            _ => None,
+        };
+        (
+            pl,
+            s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly,
+        )
+    };
+
     let t_play = track.clone();
     let t_next = track.clone();
     let t_append = track.clone();
     let t_mix_id = track.id.clone();
     let t_mix_title = track.name.clone();
     let t_fav = track.clone();
+    let t_add_pl = track.clone();
+    let t_rm_pl = track.clone();
     let t_dl = track.clone();
     let album_id = track.album_id.clone();
     let album_title = track.album_name.clone();
@@ -1470,6 +1576,8 @@ fn render_track_context_menu(
     let s_append = store.clone();
     let s_mix = store.clone();
     let s_fav = store.clone();
+    let s_add_pl = store.clone();
+    let s_rm_pl = store.clone();
     let s_dl = store.clone();
     let s_alb = store.clone();
     let s_art = store.clone();
@@ -1638,18 +1746,63 @@ fn render_track_context_menu(
                         });
                     }),
                 ))
-                .child(ctx_row(
-                    "ctx-fav",
-                    IconName::Heart,
-                    "Toggle Favourite",
-                    Box::new(move |cx| {
-                        let t = t_fav.clone();
-                        s_fav.update(cx, |s, cx| {
-                            s.model.overlay = OverlayState::None;
-                            s.toggle_favorite(t, cx);
-                        });
-                    }),
-                ))
+                .child(
+                    ctx_row(
+                        "ctx-fav",
+                        IconName::Heart,
+                        if read_only {
+                            "Toggle Favourite (Read-only)"
+                        } else {
+                            "Toggle Favourite"
+                        },
+                        Box::new(move |cx| {
+                            let t = t_fav.clone();
+                            s_fav.update(cx, |s, cx| {
+                                s.model.overlay = OverlayState::None;
+                                s.toggle_favorite(t, cx);
+                            });
+                        }),
+                    )
+                    .when(read_only, |d| d.opacity(0.45)),
+                )
+                .child(
+                    ctx_row(
+                        "ctx-add-pl",
+                        IconName::ListMusic,
+                        if read_only {
+                            "Add to playlist… (Read-only)"
+                        } else {
+                            "Add to playlist…"
+                        },
+                        Box::new(move |cx| {
+                            let t = t_add_pl.clone();
+                            s_add_pl.update(cx, |s, cx| s.open_add_to_playlist_picker(t, cx));
+                        }),
+                    )
+                    .when(read_only, |d| d.opacity(0.45)),
+                )
+                .when_some(editable_open_playlist, |d, pl| {
+                    d.child(
+                        ctx_row(
+                            "ctx-rm-pl",
+                            IconName::Trash,
+                            if read_only {
+                                "Remove from playlist (Read-only)"
+                            } else {
+                                "Remove from playlist"
+                            },
+                            Box::new(move |cx| {
+                                let p = pl.clone();
+                                let t = t_rm_pl.clone();
+                                s_rm_pl.update(cx, |s, cx| {
+                                    s.model.overlay = OverlayState::None;
+                                    s.remove_track_from_playlist(p, t, cx);
+                                });
+                            }),
+                        )
+                        .when(read_only, |r| r.opacity(0.45)),
+                    )
+                })
                 .child(ctx_row(
                     "ctx-dl",
                     IconName::Download,
@@ -1695,6 +1848,497 @@ fn render_track_context_menu(
                         }),
                     ))
                 }),
+        )
+        .into_any_element()
+}
+
+fn render_add_to_playlist_picker(
+    track: &Track,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let editable_playlists: Vec<Playlist> = {
+        let s = store.read(cx);
+        let uid = s.model.account.user_id.as_str();
+        s.model
+            .user_playlists
+            .iter()
+            .filter(|p| p.is_editable_by(uid))
+            .cloned()
+            .collect()
+    };
+
+    let s_bg = store.clone();
+    let s_close = store.clone();
+
+    div()
+        .id("add-pl-backdrop")
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            s_bg.update(cx, |s, cx| {
+                s.model.overlay = OverlayState::None;
+                cx.notify();
+            });
+        })
+        .child(
+            div()
+                .id("add-pl-card")
+                .w(px(360.0))
+                .max_h(px(460.0))
+                .p(px(18.0))
+                .rounded(px(14.0))
+                .bg(theme.bg_surface)
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.text_primary)
+                                        .child("Add to playlist"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.text_secondary)
+                                        .truncate()
+                                        .child(format!("{} — {}", track.name, track.artist_line())),
+                                ),
+                        )
+                        .child(
+                            icon_button("add-pl-close", IconName::X, 26.0, false, theme)
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    s_close.update(cx, |s, cx| {
+                                        s.model.overlay = OverlayState::None;
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+                .child(if editable_playlists.is_empty() {
+                    div()
+                        .py(px(16.0))
+                        .text_size(px(12.0))
+                        .text_color(theme.text_muted)
+                        .child("No editable playlists found. Only playlists you own can be modified.")
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("add-pl-list")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .children(editable_playlists.into_iter().enumerate().map(|(i, pl)| {
+                            let s_pick = store.clone();
+                            let t_pick = track.clone();
+                            let pl_name = pl.name.clone();
+                            let pl_count = pl.track_count;
+                            div()
+                                .id(SharedString::from(format!("add-pl-row-{i}")))
+                                .px(px(12.0))
+                                .py(px(9.0))
+                                .rounded(px(8.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.bg_hover))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let p = pl.clone();
+                                    let t = t_pick.clone();
+                                    s_pick.update(cx, |s, cx| {
+                                        s.add_track_to_playlist(p, t, cx);
+                                    });
+                                })
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.0))
+                                        .text_color(theme.text_primary)
+                                        .child(pl_name),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_muted)
+                                        .child(format!("{pl_count} tracks")),
+                                )
+                        }))
+                        .into_any_element()
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_rename_playlist_modal(
+    playlist: &Playlist,
+    active_input: ActiveInput,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let input_val = store.read(cx).model.rename_playlist_input.clone();
+    let is_focused = active_input == ActiveInput::RenamePlaylist;
+    let s_bg = store.clone();
+    let s_cancel = store.clone();
+    let s_save = store.clone();
+    let pl_save = playlist.clone();
+    let val_save = input_val.clone();
+
+    div()
+        .id("rename-pl-backdrop")
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            s_bg.update(cx, |s, cx| {
+                s.model.overlay = OverlayState::None;
+                cx.notify();
+            });
+        })
+        .child(
+            div()
+                .id("rename-pl-card")
+                .w(px(380.0))
+                .p(px(20.0))
+                .rounded(px(14.0))
+                .bg(theme.bg_surface)
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text_primary)
+                        .child("Rename playlist"),
+                )
+                .child(
+                    div()
+                        .id("rename-pl-input")
+                        .w_full()
+                        .h(px(38.0))
+                        .px(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(theme.bg_chrome)
+                        .when(is_focused, |d| d.border_1().border_color(theme.accent))
+                        .cursor_text()
+                        .flex()
+                        .items_center()
+                        .text_size(px(13.0))
+                        .text_color(if input_val.is_empty() {
+                            theme.text_muted
+                        } else {
+                            theme.text_primary
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|view, _, _, cx| {
+                                view.set_active_input(ActiveInput::RenamePlaylist, cx);
+                            }),
+                        )
+                        .child(if input_val.is_empty() {
+                            "Playlist title...".to_string()
+                        } else {
+                            input_val
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            pill_button("rename-pl-cancel", "Cancel", false, theme).on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    s_cancel.update(cx, |s, cx| {
+                                        s.model.overlay = OverlayState::None;
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
+                        .child(
+                            pill_button("rename-pl-save", "Rename", true, theme).on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    let p = pl_save.clone();
+                                    let t = val_save.clone();
+                                    s_save.update(cx, |s, cx| s.rename_playlist(p, t, cx));
+                                },
+                            ),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Top-most Cloud Modification Safety Modal shown before writing to Deezer's cloud API.
+/// Gives the user three explicit choices:
+/// 1. Proceed & keep warning (`AskEveryTime`)
+/// 2. Proceed & mute warning (`AllowSilently`)
+/// 3. Disable all modifications (`ReadOnly` — aborts this action and locks out all writes)
+///
+/// Also includes a Cancel button (abort without changing policy).
+fn render_cloud_write_safety_modal(
+    action: &CloudWriteAction,
+    current_policy: CloudWritePolicy,
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+) -> AnyElement {
+    let destructive = action.is_destructive();
+    let accent_color = if destructive {
+        theme.danger
+    } else {
+        theme.accent
+    };
+    let show_mute_option = !(destructive && current_policy == CloudWritePolicy::AllowSilently);
+
+    let s_bg = store.clone();
+    let s_close = store.clone();
+    let s_keep = store.clone();
+    let s_mute = store.clone();
+    let s_ro = store.clone();
+    let s_cancel = store.clone();
+
+    div()
+        .id("cloud-write-safety-backdrop")
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.65))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            s_bg.update(cx, |s, cx| s.cancel_pending_cloud_write(cx));
+        })
+        .child(
+            div()
+                .id("cloud-write-safety-card")
+                .w(px(460.0))
+                .p(px(22.0))
+                .rounded(px(14.0))
+                .bg(theme.bg_surface)
+                .border_1()
+                .border_color(accent_color)
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    Icon::new(IconName::ShieldAlert)
+                                        .medium()
+                                        .color(accent_color),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme.font_display)
+                                        .text_size(px(18.0))
+                                        .text_color(theme.text_primary)
+                                        .child(action.title()),
+                                ),
+                        )
+                        .child(
+                            icon_button("cws-close", IconName::X, 26.0, false, theme)
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    s_close.update(cx, |s, cx| s.cancel_pending_cloud_write(cx));
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(theme.bg_chrome)
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .child(action.summary()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(theme.text_secondary)
+                        .child(
+                            "• This sends a live write request to your Deezer account and syncs immediately across official Deezer desktop, web, and mobile clients.",
+                        )
+                        .child(
+                            "• Deezer does not offer automatic server-side undo for playlist modifications or deletions.",
+                        )
+                        .child(
+                            "• You can switch between Ask every time, Allow silently, and Read-only mode anytime in Settings → Library Sync & Write Safety.",
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .pt(px(4.0))
+                        .child(
+                            div()
+                                .id("cws-proceed-keep")
+                                .w_full()
+                                .px(px(14.0))
+                                .py(px(10.0))
+                                .rounded(px(9.0))
+                                .bg(accent_color)
+                                .hover(|s| s.opacity(0.9))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_on_accent)
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    let target_policy = if destructive
+                                        && current_policy == CloudWritePolicy::AllowSilently
+                                    {
+                                        CloudWritePolicy::AllowSilently
+                                    } else {
+                                        CloudWritePolicy::AskEveryTime
+                                    };
+                                    s_keep.update(cx, |s, cx| {
+                                        s.confirm_pending_cloud_write(target_policy, cx);
+                                    });
+                                })
+                                .child(if destructive
+                                    && current_policy == CloudWritePolicy::AllowSilently
+                                {
+                                    "Confirm permanent deletion"
+                                } else {
+                                    "Proceed & keep warning"
+                                }),
+                        )
+                        .when(show_mute_option, |d| {
+                            d.child(
+                                div()
+                                    .id("cws-proceed-mute")
+                                    .w_full()
+                                    .px(px(14.0))
+                                    .py(px(9.0))
+                                    .rounded(px(9.0))
+                                    .bg(theme.bg_chrome)
+                                    .hover(|s| s.bg(theme.bg_hover))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text_primary)
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        s_mute.update(cx, |s, cx| {
+                                            s.confirm_pending_cloud_write(
+                                                CloudWritePolicy::AllowSilently,
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child("Proceed & mute future warnings"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("cws-disable-all")
+                                .w_full()
+                                .px(px(14.0))
+                                .py(px(9.0))
+                                .rounded(px(9.0))
+                                .bg(theme.bg_chrome)
+                                .hover(|s| s.bg(theme.bg_hover))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(8.0))
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.warning)
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    s_ro.update(cx, |s, cx| {
+                                        s.confirm_pending_cloud_write(
+                                            CloudWritePolicy::ReadOnly,
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .child(Icon::new(IconName::Lock).small().color(theme.warning))
+                                .child("Disable all modifications (Read-only mode)"),
+                        )
+                        .child(
+                            div()
+                                .id("cws-cancel")
+                                .w_full()
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .hover(|s| s.bg(theme.bg_hover))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_muted)
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    s_cancel
+                                        .update(cx, |s, cx| s.cancel_pending_cloud_write(cx));
+                                })
+                                .child("Cancel"),
+                        ),
+                ),
         )
         .into_any_element()
 }

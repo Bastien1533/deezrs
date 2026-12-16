@@ -13,6 +13,48 @@ use deezer_core::queue::RepeatMode;
 
 use crate::theme::ThemePreset;
 
+/// Safety policy governing all Deezer cloud-modifying actions (favorites,
+/// playlists, saved albums, and listening-history reporting).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CloudWritePolicy {
+    /// Default on fresh install: show the risk & action confirmation modal before
+    /// every cloud-modifying action (allowing the user to keep asking, mute, or lock Read-Only).
+    #[default]
+    AskEveryTime,
+    /// User acknowledged the risks and muted the prompt for normal edits.
+    /// Catastrophic actions (such as deleting a playlist) still always confirm.
+    AllowSilently,
+    /// Hard-locks all cloud-modifying actions across the UI and `AppStore`.
+    /// Read-only library pull sync continues working normally.
+    ReadOnly,
+}
+
+impl CloudWritePolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AskEveryTime => "ask",
+            Self::AllowSilently => "allow",
+            Self::ReadOnly => "readonly",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "allow" | "allow_silently" | "mute" => Self::AllowSilently,
+            "readonly" | "read_only" | "disabled" => Self::ReadOnly,
+            _ => Self::AskEveryTime,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AskEveryTime => "Ask every time",
+            Self::AllowSilently => "Allow silently",
+            Self::ReadOnly => "Read-only",
+        }
+    }
+}
+
 /// Persisted user preferences exposed in `SettingsView` and `DownloadsView`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiSettings {
@@ -47,6 +89,10 @@ pub struct UiSettings {
     pub connect_port: u16,
     pub connect_token: String,
     pub cloud_queue_sync: bool,
+    pub cloud_write_policy: CloudWritePolicy,
+    pub library_auto_sync: bool,
+    pub library_sync_interval_secs: u64,
+    pub scrobble_listening_history: bool,
 }
 
 impl Default for UiSettings {
@@ -83,6 +129,10 @@ impl Default for UiSettings {
             connect_port: 7654,
             connect_token: String::new(),
             cloud_queue_sync: true,
+            cloud_write_policy: CloudWritePolicy::AskEveryTime,
+            library_auto_sync: true,
+            library_sync_interval_secs: 90,
+            scrobble_listening_history: false,
         }
     }
 }

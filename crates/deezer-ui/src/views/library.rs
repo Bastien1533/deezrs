@@ -9,11 +9,12 @@ use std::sync::Arc;
 use deezer_core::models::{Album, ArtistInfo, Playlist, upgrade_artwork_url};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px, uniform_list,
+    SharedString, Styled, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 
 use crate::artwork::select_cover_tier;
 use crate::layout::Breakpoint;
+use crate::platform::CloudWritePolicy;
 use crate::state::AppStore;
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
@@ -27,13 +28,14 @@ pub fn render_playlists_grid(
     cx: &mut Context<RootView>,
     on_focus_new_pl: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
 ) -> AnyElement {
-    let (playlists, show_new, new_title, filter) = {
+    let (playlists, show_new, new_title, filter, read_only) = {
         let s = store.read(cx);
         (
             Arc::clone(&s.model.user_playlists),
             s.model.show_new_playlist_input,
             s.model.new_playlist_title.clone(),
             s.model.library_filter.clone(),
+            s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly,
         )
     };
 
@@ -89,14 +91,39 @@ pub fn render_playlists_grid(
                         ),
                 )
                 .child(
-                    pill_button("lib-new-pl", "+ Create a playlist", false, theme).on_mouse_down(
+                    pill_button(
+                        "lib-new-pl",
+                        if read_only {
+                            "+ Create a playlist (Read-only)"
+                        } else {
+                            "+ Create a playlist"
+                        },
+                        false,
+                        theme,
+                    )
+                    .when(read_only, |b| b.opacity(0.45))
+                    .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, _, _, cx| {
-                            view.store.update(cx, |s, cx| {
-                                s.model.show_new_playlist_input = !s.model.show_new_playlist_input;
-                                cx.notify();
+                            let blocked = view.store.update(cx, |s, cx| {
+                                if s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly
+                                {
+                                    s.model.status_banner = Some(
+                                        "Read-only mode is active — cloud modifications are disabled (change in Settings)."
+                                            .to_string(),
+                                    );
+                                    cx.notify();
+                                    true
+                                } else {
+                                    s.model.show_new_playlist_input =
+                                        !s.model.show_new_playlist_input;
+                                    cx.notify();
+                                    false
+                                }
                             });
-                            on_focus_new_pl(view, cx);
+                            if !blocked {
+                                on_focus_new_pl(view, cx);
+                            }
                         }),
                     ),
                 ),

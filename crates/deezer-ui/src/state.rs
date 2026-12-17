@@ -598,6 +598,8 @@ pub struct AppModel {
     pub safe_area: SafeAreaInsets,
     pub scale_factor: f32,
     pub route_transition_seq: u64,
+    pub queue_overlay_closing: Option<NowPlayingTab>,
+    pub queue_anim_seq: u64,
 
     pub charts: Option<Chart>,
     pub flow_tracks: Vec<Track>,
@@ -714,6 +716,8 @@ impl AppModel {
             safe_area: SafeAreaInsets::default(),
             scale_factor: 1.0,
             route_transition_seq: 0,
+            queue_overlay_closing: None,
+            queue_anim_seq: 0,
             charts: None,
             flow_tracks: Vec::new(),
             flow_active: false,
@@ -1752,7 +1756,11 @@ impl AppStore {
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.model.nav.go_back().is_some() {
-            self.model.overlay = OverlayState::None;
+            if matches!(self.model.overlay, OverlayState::QueueOverlay(_)) {
+                self.close_queue_overlay(cx);
+            } else {
+                self.model.overlay = OverlayState::None;
+            }
             self.model.route_transition_seq = self.model.route_transition_seq.wrapping_add(1);
             cx.notify();
         }
@@ -1760,22 +1768,64 @@ impl AppStore {
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
         if self.model.nav.go_forward().is_some() {
-            self.model.overlay = OverlayState::None;
+            if matches!(self.model.overlay, OverlayState::QueueOverlay(_)) {
+                self.close_queue_overlay(cx);
+            } else {
+                self.model.overlay = OverlayState::None;
+            }
             self.model.route_transition_seq = self.model.route_transition_seq.wrapping_add(1);
             cx.notify();
         }
     }
 
     pub fn toggle_queue_overlay(&mut self, tab: NowPlayingTab, cx: &mut Context<Self>) {
-        self.model.overlay = match self.model.overlay {
-            OverlayState::QueueOverlay(cur) if cur == tab => OverlayState::None,
-            _ => OverlayState::QueueOverlay(tab),
-        };
+        match self.model.overlay {
+            OverlayState::QueueOverlay(cur) if cur == tab => {
+                self.close_queue_overlay(cx);
+                return;
+            }
+            OverlayState::QueueOverlay(_) => {
+                self.model.overlay = OverlayState::QueueOverlay(tab);
+                self.model.queue_overlay_closing = None;
+            }
+            _ => {
+                self.model.overlay = OverlayState::QueueOverlay(tab);
+                self.model.queue_overlay_closing = None;
+                self.model.queue_anim_seq = self.model.queue_anim_seq.wrapping_add(1);
+            }
+        }
         if matches!(self.model.overlay, OverlayState::QueueOverlay(_))
             && self.model.current_lyrics.is_none()
             && let Some(track) = self.model.queue.current().cloned()
         {
             self.load_lyrics(track.id, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_queue_overlay(&mut self, cx: &mut Context<Self>) {
+        let OverlayState::QueueOverlay(tab) = self.model.overlay else {
+            return;
+        };
+        self.model.overlay = OverlayState::None;
+        self.model.queue_anim_seq = self.model.queue_anim_seq.wrapping_add(1);
+        if !self.model.settings.reduced_motion {
+            self.model.queue_overlay_closing = Some(tab);
+            let seq = self.model.queue_anim_seq;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(190))
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    if s.model.queue_anim_seq == seq && s.model.queue_overlay_closing.is_some() {
+                        s.model.queue_overlay_closing = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.model.queue_overlay_closing = None;
         }
         cx.notify();
     }

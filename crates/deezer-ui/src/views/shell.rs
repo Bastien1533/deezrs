@@ -287,6 +287,8 @@ impl Render for RootView {
             cloud_conflict_tracks,
             pending_cloud_write,
             write_policy,
+            queue_overlay_closing,
+            queue_anim_seq,
         ) = {
             let s = self.store.read(cx);
             let active_dl = s.model.downloads.iter().filter(|d| !d.finished).count();
@@ -311,6 +313,8 @@ impl Render for RootView {
                 s.model.queue_sync_conflict_track_count,
                 s.model.pending_cloud_write.clone(),
                 s.model.settings.cloud_write_policy,
+                s.model.queue_overlay_closing,
+                s.model.queue_anim_seq,
             )
         };
 
@@ -467,6 +471,7 @@ impl Render for RootView {
         }
 
         // Floating overlays / popovers
+        let queue_is_open = matches!(overlay, OverlayState::QueueOverlay(_));
         match overlay {
             OverlayState::None => {}
             OverlayState::RecentSearches => {
@@ -525,24 +530,26 @@ impl Render for RootView {
                 ));
             }
             OverlayState::QueueOverlay(tab) => {
-                shell = shell.child(animate_overlay(
-                    "ov-queue",
-                    div()
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px(0.0))
-                        .right(px(0.0))
-                        .bottom(px(76.0))
-                        .flex()
-                        .flex_col()
-                        .bg(theme.bg_canvas)
-                        .child(queue_overlay::render_queue_overlay(
-                            bp, tab, &theme, &store, cx,
-                        ))
-                        .into_any_element(),
+                shell = shell.child(animate_queue_overlay(
+                    queue_anim_seq,
+                    false,
+                    queue_overlay::render_queue_overlay(bp, tab, &theme, &store, cx),
+                    &theme,
                     reduced_motion,
                 ));
             }
+        }
+
+        if !queue_is_open
+            && let Some(tab) = queue_overlay_closing
+        {
+            shell = shell.child(animate_queue_overlay(
+                queue_anim_seq,
+                true,
+                queue_overlay::render_queue_overlay(bp, tab, &theme, &store, cx),
+                &theme,
+                reduced_motion,
+            ));
         }
 
         if let Some(action) = pending_cloud_write {
@@ -1077,6 +1084,57 @@ fn render_sidebar(
             )
             .into_any_element()
     }
+}
+
+fn animate_queue_overlay(
+    seq: u64,
+    stowing: bool,
+    content: AnyElement,
+    theme: &ThemeTokens,
+    reduced_motion: bool,
+) -> AnyElement {
+    let container = div()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(76.0))
+        .overflow_hidden();
+
+    let sheet = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(theme.bg_canvas)
+        .child(content);
+
+    if reduced_motion {
+        return container.child(sheet).into_any_element();
+    }
+
+    let anim_id = SharedString::from(format!(
+        "ov-queue-{}-{seq}",
+        if stowing { "stow" } else { "deploy" }
+    ));
+    let dur = if stowing {
+        Duration::from_millis(180)
+    } else {
+        Duration::from_millis(220)
+    };
+    let animated = sheet.with_animation(
+        anim_id,
+        Animation::new(dur).with_easing(ease_out_quint()),
+        move |el, d| {
+            let t = d.clamp(0.0, 1.0);
+            if stowing {
+                el.opacity(1.0 - t).mt(px(t * 40.0))
+            } else {
+                el.opacity(t).mt(px((1.0 - t) * 40.0))
+            }
+        },
+    );
+
+    container.child(animated).into_any_element()
 }
 
 fn animate_overlay(id: &'static str, content: AnyElement, reduced_motion: bool) -> AnyElement {

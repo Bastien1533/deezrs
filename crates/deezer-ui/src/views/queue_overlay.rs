@@ -646,8 +646,7 @@ pub fn render_queue_overlay(
                         MouseButton::Left,
                         move |_, _, cx| {
                             store_close.update(cx, |s, cx| {
-                                s.model.overlay = OverlayState::None;
-                                cx.notify();
+                                s.close_queue_overlay(cx);
                             });
                         },
                     ),

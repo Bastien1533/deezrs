@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=deezrs
+Comment=Unofficial pure-Rust Deezer desktop client
+Exec=deezrs
+Icon=deezrs
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+StartupWMClass=deezrs

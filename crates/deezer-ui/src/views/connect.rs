@@ -145,7 +145,7 @@ pub fn render_connect_picker(
                                     .text_size(px(12.0))
                                     .text_color(theme.text_secondary)
                                     .child(if scanning {
-                                        "Probing UDP 239.255.42.99:7655..."
+                                        "Searching for devices on your local network..."
                                     } else {
                                         "No remote OpenDeezer devices found yet."
                                     })

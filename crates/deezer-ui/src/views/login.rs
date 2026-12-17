@@ -92,7 +92,7 @@ pub fn render_login(
         AuthErrorKind::None => None,
         AuthErrorKind::ArlExpired => Some((
             theme.warning,
-            "Your ARL cookie has expired or is invalid. Paste a fresh `arl` cookie from deezer.com to sign in.",
+            "Your ARL cookie has expired or is invalid. Paste a fresh \"arl\" cookie from deezer.com to sign in.",
         )),
         AuthErrorKind::NoNetwork(msg) => Some((
             theme.danger,
@@ -167,7 +167,7 @@ pub fn render_login(
                     div()
                         .text_size(px(13.0))
                         .text_color(theme.text_secondary)
-                        .child("Authenticate using your Deezer `arl` browser cookie. Default quality is MP3 320 kbps (changeable anytime in Settings)."),
+                        .child("Authenticate using your Deezer \"arl\" browser cookie. Default quality is MP3 320 kbps (changeable anytime in Settings)."),
                 )
                 .when_some(banner, |d, (color, msg)| {
                     d.child(

@@ -33,7 +33,7 @@ cargo run -p desktop-app
 1. Follow **[ARL.md](ARL.md)** to copy your `arl` cookie from [deezer.com](https://www.deezer.com).
 2. Paste it into the **deezrs** login screen (or **Settings**) and press Enter.
 
-Your ARL is stored locally in a `0600`-permission `arl.txt` file (never inside `config.json`). You can also pass it via the `DEEZER_ARL` environment variable.
+Your ARL is stored locally in a private `arl.txt` file (only readable by your user account, never inside `config.json`). You can also pass it via the `DEEZER_ARL` environment variable.
 
 ### 3. Customize your setup
 See **[SETTINGS.md](SETTINGS.md)** for a quick overview of audio quality, themes, offline downloads, cloud sync, and OpenDeezer Connect options.

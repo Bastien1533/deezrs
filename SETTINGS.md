@@ -15,7 +15,7 @@ Everything in **Settings** is saved automatically to your local `config.json` (a
 
 ## Downloads
 - **Default download quality:** Defaults to `MP3 320` (also supports `MP3 128`, `FLAC`, and `FLAC 24-bit`).
-- **Fallbacks:** Automatically fall back to the next available quality or matching ISRC if a track isn't available in your chosen format.
+- **Fallbacks:** Automatically fall back to the next available quality or an alternative release of the same track if a track isn't available in your chosen format.
 - **Folder & Tags:** Customize the download folder, folder/track naming templates, embedded cover art, and `.lrc` lyrics files in **Downloads** & **Settings**.
 
 ## Appearance
@@ -32,6 +32,6 @@ Everything in **Settings** is saved automatically to your local `config.json` (a
 - **Remote control host:** Allow other OpenDeezer Connect clients on your local network to view and control playback, using account auth, a token, or a 6-digit pairing code.
 
 ## Config File Locations
-- **macOS:** `~/Library/Application Support/org.OpenDeezer.deezrs/` (`arl.txt` & `config.json`)
+- **macOS:** `~/Library/Application Support/deezrs/` (`arl.txt` & `config.json`)
 - **Linux:** `~/.config/deezrs/`
-- **Windows:** `%APPDATA%\OpenDeezer\deezrs\config\`
+- **Windows:** `%APPDATA%\deezrs\config\`

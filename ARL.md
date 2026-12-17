@@ -35,7 +35,7 @@
 ## Using the ARL in `deezrs`
 
 - **In the app:** Paste the ARL into the **deezrs** login screen (or **Settings**) and press Enter.
-- **Storage:** Your ARL is stored locally in a `0600`-permission `arl.txt` file (never inside `config.json`).
+- **Storage:** Your ARL is stored locally in a private `arl.txt` file (only readable by your user account, never inside `config.json`).
 - **Environment variable:** You can also pass it via `DEEZER_ARL`:
   ```bash
   DEEZER_ARL="your_arl_here" deezrs

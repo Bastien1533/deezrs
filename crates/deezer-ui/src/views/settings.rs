@@ -487,7 +487,7 @@ pub fn render_settings(
                                 .text_size(px(13.0))
                                 .text_color(theme.text_primary)
                                 .child(if connect_running {
-                                    format!("Listening on {connect_addr} (UDP :7655)")
+                                    format!("Active on {connect_addr} (LAN discovery)")
                                 } else {
                                     "Allow other OpenDeezer devices on your LAN to control playback"
                                         .to_string()
@@ -533,7 +533,7 @@ pub fn render_settings(
                 .children(
                     [
                         ("account", "Same Account"),
-                        ("token", "Bearer Token"),
+                        ("token", "Access Token"),
                         ("session", "6-Digit Pairing"),
                         ("none", "Localhost Only"),
                     ]

@@ -65,17 +65,18 @@ pub fn cover_box<V: 'static>(
                 .rounded(px(radius_px))
                 .object_fit(ObjectFit::Cover);
             let filled = frame.child(img_el);
+            #[cfg(not(target_os = "windows"))]
             if should_fade && !reduced_motion {
-                filled
+                return filled
                     .with_animation(
                         SharedString::from(format!("cov-fade-{url_hash:x}-{}", size_px as u32)),
                         Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
                         |el, d| el.opacity(d.clamp(0.0, 1.0)),
                     )
-                    .into_any_element()
-            } else {
-                filled.into_any_element()
+                    .into_any_element();
             }
+            let _ = should_fade;
+            filled.into_any_element()
         }
         ArtworkLookup::Loading if !reduced_motion => {
             let shimmer = div()

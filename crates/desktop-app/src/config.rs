@@ -198,9 +198,13 @@ pub struct DesktopPlatform {
     download_dir: PathBuf,
 }
 
+pub(crate) fn project_dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("", "", "deezrs")
+}
+
 impl DesktopPlatform {
     pub fn discover() -> Self {
-        if let Some(proj) = ProjectDirs::from("org", "OpenDeezer", "deezrs") {
+        if let Some(proj) = project_dirs() {
             let config_dir = proj.config_dir();
             Self {
                 config_path: config_dir.join("config.json"),
@@ -344,7 +348,7 @@ fn default_music_dir() -> PathBuf {
     {
         return audio.join("deezrs");
     }
-    if let Some(proj) = ProjectDirs::from("org", "OpenDeezer", "deezrs") {
+    if let Some(proj) = project_dirs() {
         return proj.data_local_dir().join("downloads");
     }
     std::env::temp_dir().join("deezrs_downloads")

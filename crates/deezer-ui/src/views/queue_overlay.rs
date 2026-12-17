@@ -332,6 +332,23 @@ pub fn render_queue_overlay(
                                 let s = list_store.read(cx);
                                 let ordered = s.model.queue.ordered_tracks();
                                 let end = range.end.min(ordered.len());
+                                if end < ordered.len() {
+                                    let tier = crate::artwork::select_cover_tier(
+                                        38.0,
+                                        s.model.scale_factor,
+                                    );
+                                    let la_end = (end + 8).min(ordered.len());
+                                    let urls: Vec<String> = ordered[end..la_end]
+                                        .iter()
+                                        .map(|t| {
+                                            deezer_core::models::upgrade_artwork_url(
+                                                &t.artwork_url,
+                                                tier,
+                                            )
+                                        })
+                                        .collect();
+                                    s.artwork.prefetch(urls, s.client.as_ref(), &s.tokio);
+                                }
                                 if range.start < end {
                                     ordered[range.start..end]
                                         .iter()

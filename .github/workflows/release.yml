@@ -70,6 +70,7 @@ jobs:
       - name: Package .app and .dmg
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
+          TAG="${TAG//\//-}"
           APP_DIR="staging/deezrs.app"
           mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
           cp target/aarch64-apple-darwin/release/deezrs "$APP_DIR/Contents/MacOS/deezrs"
@@ -122,6 +123,7 @@ jobs:
       - name: Build .deb package
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
+          TAG="${TAG//\//-}"
           cargo deb -p desktop-app
           mkdir -p dist
           cp target/debian/*.deb "dist/deezrs-${TAG}-linux-amd64.deb"
@@ -151,6 +153,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
+          $tag = $tag -replace '[/\\]', '-'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/release/deezrs.exe" "dist/deezrs-$tag-windows-x86_64.exe"
 

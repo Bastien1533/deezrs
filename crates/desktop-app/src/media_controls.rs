@@ -82,11 +82,27 @@ pub struct DesktopMediaControls {
 }
 
 impl DesktopMediaControls {
-    pub fn new(cmd_tx: mpsc::UnboundedSender<MediaCommand>) -> Self {
+    pub fn new(
+        cmd_tx: mpsc::UnboundedSender<MediaCommand>,
+        hwnd: Option<*mut core::ffi::c_void>,
+    ) -> Self {
+        #[cfg(windows)]
+        if hwnd.is_none() {
+            tracing::warn!("OS media controls unavailable on Windows without an HWND");
+            return Self {
+                inner: None,
+                last_metadata: None,
+                last_playback_state: None,
+                last_position_ms: 0,
+                last_shuffle: None,
+                last_volume_pct: None,
+            };
+        }
+
         let config = PlatformConfig {
             dbus_name: "org.opendeezer.deezrs",
             display_name: "deezrs",
-            hwnd: None,
+            hwnd,
         };
 
         let mut controls = match MediaControls::new(config) {

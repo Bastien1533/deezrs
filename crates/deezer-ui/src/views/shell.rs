@@ -388,6 +388,7 @@ impl Render for RootView {
             .flex_col()
             .pt(px(safe_area.top));
 
+        let queue_is_open = matches!(overlay, OverlayState::QueueOverlay(_));
         if route == Route::Login {
             shell = shell.child(
                 div()
@@ -397,6 +398,21 @@ impl Render for RootView {
                     .overflow_y_scroll()
                     .child(raw_body),
             );
+        } else if queue_is_open && !matches!(bp, Breakpoint::Compact) {
+            shell = shell
+                .child(div().flex_1().min_h(px(0.0)).w_full())
+                .when_some(connect_active, |el, dev| {
+                    el.child(render_remote_banner(&dev.name, &theme, &store))
+                })
+                .when_some(cloud_conflict_device, |el, dev| {
+                    el.child(render_cloud_conflict_banner(
+                        &dev,
+                        cloud_conflict_tracks,
+                        &theme,
+                        &store,
+                    ))
+                })
+                .child(self.player_bar.clone());
         } else if matches!(bp, Breakpoint::Compact) {
             // Compact (<720px) responsive layout: header + scrollable content + mini player + 5-tab bar
             shell = shell
@@ -498,7 +514,6 @@ impl Render for RootView {
         }
 
         // Floating overlays / popovers
-        let queue_is_open = matches!(overlay, OverlayState::QueueOverlay(_));
         match overlay {
             OverlayState::None => {}
             OverlayState::RecentSearches => {
@@ -1122,7 +1137,7 @@ fn animate_queue_overlay(
         .bg(theme.bg_canvas)
         .child(content);
 
-    if reduced_motion {
+    if reduced_motion || cfg!(target_os = "windows") {
         return container.child(sheet).into_any_element();
     }
 

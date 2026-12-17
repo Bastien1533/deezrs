@@ -2170,7 +2170,9 @@ fn render_create_playlist_modal(
         |view, cx| view.set_active_input(ActiveInput::NewPlaylistDescription, cx),
         move |cx| {
             s_status_pub.update(cx, |s, cx| {
-                s.model.new_playlist_status = PlaylistStatus::Public;
+                if s.model.new_playlist_status == PlaylistStatus::Private {
+                    s.model.new_playlist_status = PlaylistStatus::Public;
+                }
                 cx.notify();
             });
         },
@@ -2244,7 +2246,9 @@ fn render_rename_playlist_modal(
         |view, cx| view.set_active_input(ActiveInput::EditPlaylistDescription, cx),
         move |cx| {
             s_status_pub.update(cx, |s, cx| {
-                s.model.rename_playlist_status = PlaylistStatus::Public;
+                if s.model.rename_playlist_status == PlaylistStatus::Private {
+                    s.model.rename_playlist_status = PlaylistStatus::Public;
+                }
                 cx.notify();
             });
         },
@@ -2500,7 +2504,8 @@ fn render_playlist_form_modal(
                         .pt(px(4.0))
                         .child(
                             div()
-                                .flex_1()
+                                .w(px(300.0))
+                                .flex_none()
                                 .flex()
                                 .flex_col()
                                 .gap(px(10.0))
@@ -2515,7 +2520,7 @@ fn render_playlist_form_modal(
                                     div()
                                         .flex()
                                         .items_start()
-                                        .gap(px(18.0))
+                                        .gap(px(16.0))
                                         .child(playlist_radio_option(
                                             SharedString::from(format!("{id_prefix}-vis-public")),
                                             "Public",
@@ -2534,10 +2539,11 @@ fn render_playlist_form_modal(
                                         )),
                                 ),
                         )
-                        .child(div().w(px(1.0)).h(px(64.0)).bg(theme.bg_surface))
+                        .child(div().w(px(1.0)).h(px(64.0)).flex_none().bg(theme.bg_surface))
                         .child(
                             div()
                                 .flex_1()
+                                .min_w(px(0.0))
                                 .flex()
                                 .flex_col()
                                 .gap(px(10.0))
@@ -2552,16 +2558,19 @@ fn render_playlist_form_modal(
                                     div()
                                         .id(SharedString::from(format!("{id_prefix}-collab-toggle")))
                                         .cursor_pointer()
+                                        .py(px(2.0))
                                         .flex()
                                         .items_center()
                                         .gap(px(8.0))
                                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
                                             on_toggle_collab(cx);
                                         })
                                         .child(
                                             div()
                                                 .w(px(16.0))
                                                 .h(px(16.0))
+                                                .flex_none()
                                                 .rounded(px(4.0))
                                                 .border_1()
                                                 .border_color(if is_collab {
@@ -2580,7 +2589,7 @@ fn render_playlist_form_modal(
                                                 .when(is_collab, |d| {
                                                     d.child(
                                                         Icon::new(IconName::Check)
-                                                            .xsmall()
+                                                            .size(px(12.0))
                                                             .color(theme.text_on_accent),
                                                     )
                                                 }),
@@ -2649,7 +2658,10 @@ fn playlist_radio_option(
         .flex()
         .items_start()
         .gap(px(8.0))
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| on_select(cx))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            cx.stop_propagation();
+            on_select(cx);
+        })
         .child(
             div()
                 .mt(px(2.0))

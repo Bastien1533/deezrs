@@ -190,12 +190,16 @@ impl DesktopConfig {
     }
 }
 
-/// Concrete desktop [`PlatformCapabilities`] backed by `directories`.
+/// Concrete desktop [`PlatformCapabilities`] backed by `directories` and OS keychain.
 pub struct DesktopPlatform {
     config_path: PathBuf,
     cache_dir: PathBuf,
     download_dir: PathBuf,
+    use_keyring: bool,
 }
+
+const KEYRING_SERVICE: &str = "org.opendeezer.deezrs";
+const KEYRING_ARL_USER: &str = "deezer-arl";
 
 impl DesktopPlatform {
     pub fn discover() -> Self {
@@ -204,6 +208,7 @@ impl DesktopPlatform {
                 config_path: proj.config_dir().join("config.json"),
                 cache_dir: proj.cache_dir().join("media"),
                 download_dir: default_music_dir(),
+                use_keyring: true,
             }
         } else {
             let base = std::env::temp_dir().join("deezrs");
@@ -211,6 +216,7 @@ impl DesktopPlatform {
                 config_path: base.join("config.json"),
                 cache_dir: base.join("cache"),
                 download_dir: default_music_dir(),
+                use_keyring: true,
             }
         }
     }
@@ -221,6 +227,38 @@ impl DesktopPlatform {
             config_path,
             cache_dir,
             download_dir,
+            use_keyring: false,
+        }
+    }
+
+    fn keyring_get_arl(&self) -> Option<String> {
+        if !self.use_keyring {
+            return None;
+        }
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ARL_USER).ok()?;
+        match entry.get_password() {
+            Ok(v) if !v.trim().is_empty() => Some(v),
+            _ => None,
+        }
+    }
+
+    fn keyring_set_arl(&self, arl: &str) -> Result<(), String> {
+        if !self.use_keyring {
+            return Err("keyring disabled".to_string());
+        }
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ARL_USER)
+            .map_err(|e| format!("keyring entry: {e}"))?;
+        entry
+            .set_password(arl)
+            .map_err(|e| format!("keyring store: {e}"))
+    }
+
+    fn keyring_delete_arl(&self) {
+        if !self.use_keyring {
+            return;
+        }
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ARL_USER) {
+            let _ = entry.delete_credential();
         }
     }
 
@@ -276,12 +314,39 @@ impl PlatformCapabilities for DesktopPlatform {
     }
 
     fn load_settings(&self) -> UiSettings {
-        self.load_desktop_config().to_ui_settings(&self.download_dir)
+        let mut cfg = self.load_desktop_config();
+        if self.use_keyring {
+            if let Some(arl) = self.keyring_get_arl() {
+                cfg.arl = Some(arl);
+            } else if let Some(legacy_arl) = cfg.arl.clone().filter(|s| !s.trim().is_empty()) {
+                // Migrate legacy plaintext ARL from config.json into the OS keychain.
+                if self.keyring_set_arl(&legacy_arl).is_ok() {
+                    let mut scrubbed = cfg.clone();
+                    scrubbed.arl = None;
+                    let _ = self.save_desktop_config(&scrubbed);
+                }
+            }
+        }
+        cfg.to_ui_settings(&self.download_dir)
     }
 
     fn save_settings(&self, settings: &UiSettings) -> Result<(), String> {
         let mut cfg = self.load_desktop_config();
         cfg.update_from_ui(settings);
+        if self.use_keyring {
+            match settings.arl.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(arl) => match self.keyring_set_arl(arl) {
+                    Ok(()) => cfg.arl = None,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "OS keychain unavailable; falling back to 0600 config.json");
+                    }
+                },
+                None => {
+                    self.keyring_delete_arl();
+                    cfg.arl = None;
+                }
+            }
+        }
         self.save_desktop_config(&cfg)
     }
 }

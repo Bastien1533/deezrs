@@ -17,6 +17,7 @@ deezer-ui = { path = "../deezer-ui" }
 directories.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native"] }
 serde.workspace = true
 serde_json.workspace = true
 souvlaki.workspace = true

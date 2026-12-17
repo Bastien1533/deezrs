@@ -3270,6 +3270,15 @@ fn parse_explore_item(item: &Value) -> Option<crate::models::ExploreItem> {
             if title.is_empty() || target.is_empty() {
                 return None;
             }
+            let t_low = target.to_ascii_lowercase();
+            if t_low.starts_with("/story/")
+                || t_low == "/channels/mydeezeryear"
+                || t_low == "/channels/games"
+                || t_low == "/concerts"
+                || t_low.starts_with("/concerts/")
+            {
+                return None;
+            }
             let bg = item
                 .get("background_color")
                 .or_else(|| data.get("background_color"))

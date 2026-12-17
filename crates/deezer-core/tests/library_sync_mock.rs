@@ -1100,6 +1100,24 @@ fn parse_explore_html_extracts_channels_spotlight_and_genre_grid() {
                     {
                         "id": null,
                         "type": "channel",
+                        "title": "My Deezer Year",
+                        "target": "/story/mdy"
+                    },
+                    {
+                        "id": null,
+                        "type": "channel",
+                        "title": "Music Quiz",
+                        "target": "/channels/games"
+                    },
+                    {
+                        "id": null,
+                        "type": "channel",
+                        "title": "Concerts",
+                        "target": "/concerts"
+                    },
+                    {
+                        "id": null,
+                        "type": "channel",
                         "title": "Podcasts",
                         "target": "/channels/podcasts",
                         "pictures": [{"md5": "1d947a55e5df739b601bdb707cf7243f", "type": "misc"}]

@@ -12,9 +12,10 @@ use deezer_audio::player::AudioPlayer;
 use deezer_core::cache::MediaCache;
 use deezer_ui::{AppStore, PlatformCapabilities, RootView};
 use gpui::{
-    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, px, size,
+    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size,
 };
+#[cfg(target_os = "macos")]
+use gpui::{KeyBinding, Menu, MenuItem};
 use tokio::sync::mpsc;
 
 use crate::config::DesktopPlatform;

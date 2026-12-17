@@ -47,6 +47,8 @@ pub struct RootView {
     pub player_bar: Entity<PlayerBarView>,
     pub focus_handle: FocusHandle,
     active_input: ActiveInput,
+    arl_help_open: bool,
+    arl_help_browser: login::ArlHelpBrowser,
     home_recent_scroll: ScrollHandle,
     home_charts_scroll: ScrollHandle,
     home_feed_scrolls: HashMap<String, ScrollHandle>,
@@ -76,6 +78,8 @@ impl RootView {
             player_bar,
             focus_handle,
             active_input: ActiveInput::None,
+            arl_help_open: false,
+            arl_help_browser: login::ArlHelpBrowser::default(),
             home_recent_scroll: ScrollHandle::new(),
             home_charts_scroll: ScrollHandle::new(),
             home_feed_scrolls: HashMap::new(),
@@ -84,6 +88,21 @@ impl RootView {
 
     pub fn active_input(&self) -> ActiveInput {
         self.active_input
+    }
+
+    pub fn toggle_arl_help(&mut self, cx: &mut Context<Self>) {
+        self.arl_help_open = !self.arl_help_open;
+        cx.notify();
+    }
+
+    pub fn set_arl_help_browser(
+        &mut self,
+        browser: login::ArlHelpBrowser,
+        cx: &mut Context<Self>,
+    ) {
+        self.arl_help_browser = browser;
+        self.arl_help_open = true;
+        cx.notify();
     }
 
     pub fn set_active_input(&mut self, target: ActiveInput, cx: &mut Context<Self>) {
@@ -366,6 +385,8 @@ impl Render for RootView {
             content_width,
             &route,
             active_input,
+            self.arl_help_open,
+            self.arl_help_browser,
             &self.home_recent_scroll,
             &self.home_charts_scroll,
             &mut self.home_feed_scrolls,
@@ -658,6 +679,8 @@ fn render_route_body(
     content_width: f32,
     route: &Route,
     active_input: ActiveInput,
+    arl_help_open: bool,
+    arl_help_browser: login::ArlHelpBrowser,
     home_recent_scroll: &ScrollHandle,
     home_charts_scroll: &ScrollHandle,
     home_feed_scrolls: &mut HashMap<String, ScrollHandle>,
@@ -666,7 +689,9 @@ fn render_route_body(
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     match route {
-        Route::Login => login::render_login(active_input, theme, store, cx),
+        Route::Login => {
+            login::render_login(active_input, arl_help_open, arl_help_browser, theme, store, cx)
+        }
         Route::Home => home::render_home(
             bp,
             home_recent_scroll,

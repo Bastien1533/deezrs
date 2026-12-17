@@ -6,10 +6,22 @@ An unofficial, pure-Rust desktop client for Deezer built with [GPUI](https://www
 
 ---
 
+## Screenshots
+
+| Artist View | Queue | Synced Lyrics |
+| :---: | :---: | :---: |
+| ![Artist view](docs/screenshots/artist.png) | ![Queue view](docs/screenshots/queue.png) | ![Synced lyrics](docs/screenshots/lyrics.png) |
+
+---
+
 ## Quick Start
 
 ### 1. Download & launch
 Download the latest build for your platform from **Releases** and launch `deezrs`.
+
+- **macOS:** Release builds are currently unsigned. If Gatekeeper blocks the app, run `xattr -cr /Applications/deezrs.app` after dragging it to Applications.
+- **Windows:** Click **More info → Run anyway** on the SmartScreen prompt.
+- **Linux (`.deb`):** Install with `sudo apt install ./deezrs-*.deb`.
 
 Or, if you prefer to run from source (requires [Rust](https://rustup.rs/) `1.89+`):
 ```bash
@@ -18,10 +30,10 @@ cargo run -p desktop-app
 *(You can also browse public Charts and local offline files without signing in.)*
 
 ### 2. Sign in with your Deezer ARL
-1. Open [deezer.com](https://www.deezer.com) in your browser and sign in.
-2. Open Developer Tools → **Application** (Chrome/Edge) or **Storage** (Firefox) → **Cookies** → `https://www.deezer.com`.
-3. Copy the value of the `arl` cookie.
-4. Paste it into the **deezrs** login screen (or **Settings**) and press Enter.
+1. Follow **[ARL.md](ARL.md)** to copy your `arl` cookie from [deezer.com](https://www.deezer.com).
+2. Paste it into the **deezrs** login screen (or **Settings**) and press Enter.
+
+Your ARL is stored locally in a `0600`-permission `arl.txt` file (never inside `config.json`). You can also pass it via the `DEEZER_ARL` environment variable.
 
 ### 3. Customize your setup
 See **[SETTINGS.md](SETTINGS.md)** for a quick overview of audio quality, themes, offline downloads, cloud sync, and OpenDeezer Connect options.
@@ -65,8 +77,6 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo doc --workspace --no-deps --open
 ```
-
-The ARL token is persisted separately from `config.json` in a `0600`-permission `arl.txt` file (and can be overridden via the `DEEZER_ARL` environment variable).
 
 ## License
 

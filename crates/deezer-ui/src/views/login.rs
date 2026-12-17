@@ -6,15 +6,68 @@ use gpui::{
     Styled, div, px,
 };
 
-use crate::icons::{FilledIcon, Icon};
+use crate::icons::{FilledIcon, Icon, IconName};
 use crate::state::{AppStore, AuthErrorKind, Route};
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
 use crate::views::components::{TextInputBoxProps, pill_button, text_input_box};
 use crate::views::shell::ActiveInput;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArlHelpBrowser {
+    #[default]
+    Chrome,
+    Firefox,
+    Safari,
+}
+
+impl ArlHelpBrowser {
+    const ALL: [Self; 3] = [Self::Chrome, Self::Firefox, Self::Safari];
+
+    fn id_suffix(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Firefox => "firefox",
+            Self::Safari => "safari",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Chrome => "Chrome / Edge / Brave",
+            Self::Firefox => "Firefox",
+            Self::Safari => "Safari",
+        }
+    }
+
+    fn steps(self) -> &'static [&'static str] {
+        match self {
+            Self::Chrome => &[
+                "Open deezer.com and sign in to your account.",
+                "Open DevTools (F12, or Cmd+Option+I / Ctrl+Shift+I).",
+                "Go to Application -> Cookies -> https://www.deezer.com.",
+                "Copy the Value of the \"arl\" cookie and paste it above.",
+            ],
+            Self::Firefox => &[
+                "Open deezer.com and sign in to your account.",
+                "Open DevTools (F12, or Cmd+Option+I / Ctrl+Shift+I).",
+                "Go to Storage -> Cookies -> https://www.deezer.com.",
+                "Click \"arl\", copy its Value, and paste it above.",
+            ],
+            Self::Safari => &[
+                "Enable Develop menu in Safari -> Settings -> Advanced.",
+                "Open deezer.com and sign in to your account.",
+                "Open Develop -> Show Web Inspector (Cmd+Option+I).",
+                "Go to Storage -> Cookies -> www.deezer.com and copy \"arl\".",
+            ],
+        }
+    }
+}
+
 pub fn render_login(
     active_input: ActiveInput,
+    arl_help_open: bool,
+    arl_help_browser: ArlHelpBrowser,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
@@ -198,9 +251,112 @@ pub fn render_login(
                                     )
                                 }),
                         ),
-                ),
+                )
+                .child(render_arl_explainer(
+                    arl_help_open,
+                    arl_help_browser,
+                    theme,
+                    cx,
+                )),
         )
         .into_any_element()
+}
+
+fn render_arl_explainer(
+    open: bool,
+    browser: ArlHelpBrowser,
+    theme: &ThemeTokens,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let mut box_el = div()
+        .w_full()
+        .pt(px(6.0))
+        .border_t_1()
+        .border_color(theme.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .id("login-arl-help-toggle")
+                .py(px(4.0))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(12.0))
+                .text_color(theme.text_secondary)
+                .hover(|s| s.text_color(theme.text_primary))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| view.toggle_arl_help(cx)),
+                )
+                .child("How do I get my ARL?")
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .small()
+                    .color(theme.text_muted),
+                ),
+        );
+
+    if open {
+        box_el = box_el.child(
+            div()
+                .p(px(12.0))
+                .rounded(px(10.0))
+                .bg(theme.bg_canvas)
+                .border_1()
+                .border_color(theme.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children(ArlHelpBrowser::ALL.into_iter().map(|tab| {
+                            pill_button(
+                                format!("login-arl-tab-{}", tab.id_suffix()),
+                                tab.label(),
+                                tab == browser,
+                                theme,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, _, _, cx| {
+                                    view.set_arl_help_browser(tab, cx);
+                                }),
+                            )
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .children(browser.steps().iter().enumerate().map(|(idx, step)| {
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_secondary)
+                                .child(format!("{}. {step}", idx + 1))
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child("Never share your ARL."),
+                ),
+        );
+    }
+
+    box_el.into_any_element()
 }
 
 trait LoginCondExt: Sized {

@@ -1,0 +1,73 @@
+# deezrs
+
+An unofficial, pure-Rust desktop client for Deezer built with [GPUI](https://www.gpui.rs/).
+
+> **Disclaimer:** `deezrs` is an **unofficial** client and is **not affiliated with, endorsed by, or connected to Deezer** in any way. All trademarks belong to their respective owners. Requires your own Deezer account.
+
+---
+
+## Quick Start
+
+### 1. Download & launch
+Download the latest build for your platform from **Releases** and launch `deezrs`.
+
+Or, if you prefer to run from source (requires [Rust](https://rustup.rs/) `1.89+`):
+```bash
+cargo run -p desktop-app
+```
+*(You can also browse public Charts and local offline files without signing in.)*
+
+### 2. Sign in with your Deezer ARL
+1. Open [deezer.com](https://www.deezer.com) in your browser and sign in.
+2. Open Developer Tools → **Application** (Chrome/Edge) or **Storage** (Firefox) → **Cookies** → `https://www.deezer.com`.
+3. Copy the value of the `arl` cookie.
+4. Paste it into the **deezrs** login screen (or **Settings**) and press Enter.
+
+### 3. Customize your setup
+See **[SETTINGS.md](SETTINGS.md)** for a quick overview of audio quality, themes, offline downloads, cloud sync, and OpenDeezer Connect options.
+
+---
+
+## Features
+
+- **Playback & Audio:** MP3 128/320, FLAC, and 24-bit Hi-Res FLAC streaming, 10-band EQ, ReplayGain, gapless playback, crossfade, and sleep timer.
+- **Browse & Library:** Home dashboard (*Mixes inspired by...*, *Recently played*, *Flow* & moods), Explore & genre channels, Favourite tracks, Playlists (Public / Private / Collaborative), Albums, Artists, Podcasts, and Synced Lyrics.
+- **Offline Downloads:** Deemix-style concurrent downloads (MP3 320 by default, up to FLAC 24-bit) with embedded tags, cover art, ReplayGain, and `.lrc` lyrics.
+- **Sync & Remote Control:** Real-time Deezer queue sync, configurable cloud write-safety policy, and LAN OpenDeezer Connect support.
+- **Themes:** Official Dark / Light and Rust Dark / Light.
+
+---
+
+## Special Thanks
+
+Thanks to **[OpenDeezer](https://github.com/opendeezer/opendeezer)** for the original reference implementation and Connect protocol.
+
+---
+
+## For Developers
+
+### Prerequisites
+- Rust `1.89+` (2024 edition)
+- Platform audio/GPU system libraries for `cpal` and `gpui` (macOS CoreAudio/Metal; Linux ALSA/PipeWire + Vulkan/Wayland/X11; Windows WASAPI/DirectX).
+
+### Workspace Crates
+| Crate | Role |
+| :--- | :--- |
+| `crates/deezer-core` | Pure-Rust Deezer GW/REST/Pipe client, ARL auth, Blowfish decryption, queue, cache, downloader & tagger (zero UI/OS dependencies). |
+| `crates/deezer-audio` | Progressive stream source, `symphonia` decoder, `rubato` resampler, DSP, and `cpal` output. |
+| `crates/deezer-connect` | LAN UDP multicast discovery and Axum HTTP/SSE OpenDeezer Connect server & client. |
+| `crates/deezer-ui` | Shared GPUI component library, themes, artwork LRU cache, and views. |
+| `crates/desktop-app` | Desktop binary (`deezrs`), `0600` config/ARL storage, and OS media controls (`souvlaki`). |
+
+### Commands
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo doc --workspace --no-deps --open
+```
+
+The ARL token is persisted separately from `config.json` in a `0600`-permission `arl.txt` file (and can be overridden via the `DEEZER_ARL` environment variable).
+
+## License
+
+`MIT` — see [LICENSE](LICENSE).

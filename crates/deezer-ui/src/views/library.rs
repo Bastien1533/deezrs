@@ -6,7 +6,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use deezer_core::models::{Album, ArtistInfo, Playlist, upgrade_artwork_url};
+use deezer_core::models::{Album, ArtistInfo, Playlist, PlaylistStatus, upgrade_artwork_url};
 use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, Styled, div, prelude::FluentBuilder as _, px, uniform_list,
@@ -28,12 +28,13 @@ pub fn render_playlists_grid(
     cx: &mut Context<RootView>,
     on_focus_new_pl: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
 ) -> AnyElement {
-    let (playlists, show_new, new_title, filter, read_only) = {
+    let (playlists, show_new, new_title, new_status, filter, read_only) = {
         let s = store.read(cx);
         (
             Arc::clone(&s.model.user_playlists),
             s.model.show_new_playlist_input,
             s.model.new_playlist_title.clone(),
+            s.model.new_playlist_status,
             s.model.library_filter.clone(),
             s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly,
         )
@@ -139,31 +140,66 @@ pub fn render_playlists_grid(
                 .border_1()
                 .border_color(theme.accent)
                 .flex()
-                .items_center()
-                .gap(px(12.0))
+                .flex_col()
+                .gap(px(10.0))
                 .child(
                     div()
-                        .flex_1()
-                        .text_size(px(13.0))
-                        .text_color(if new_title.is_empty() {
-                            theme.text_muted
-                        } else {
-                            theme.text_primary
-                        })
-                        .child(if new_title.is_empty() {
-                            "Type new playlist title and press Enter...".to_string()
-                        } else {
-                            new_title.clone()
-                        }),
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(13.0))
+                                .text_color(if new_title.is_empty() {
+                                    theme.text_muted
+                                } else {
+                                    theme.text_primary
+                                })
+                                .child(if new_title.is_empty() {
+                                    "Type new playlist title and press Enter...".to_string()
+                                } else {
+                                    new_title.clone()
+                                }),
+                        )
+                        .child(
+                            pill_button("lib-create-submit", "Create", true, theme).on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    let title = new_title.clone();
+                                    store_create.update(cx, |s, cx| {
+                                        s.create_playlist_with_status(title, new_status, cx);
+                                    });
+                                },
+                            ),
+                        ),
                 )
                 .child(
-                    pill_button("lib-create-submit", "Create", true, theme).on_mouse_down(
-                        MouseButton::Left,
-                        move |_, _, cx| {
-                            let title = new_title.clone();
-                            store_create.update(cx, |s, cx| s.create_playlist(title, cx));
-                        },
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child("Visibility:"),
+                        )
+                        .children(PlaylistStatus::ALL.into_iter().map(|st| {
+                            let s_vis = store.clone();
+                            pill_button(
+                                SharedString::from(format!("lib-new-vis-{}", st.as_gw_code())),
+                                st.label(),
+                                new_status == st,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                s_vis.update(cx, |s, cx| {
+                                    s.model.new_playlist_status = st;
+                                    cx.notify();
+                                });
+                            })
+                        })),
                 ),
         );
     }

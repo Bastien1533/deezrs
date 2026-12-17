@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
 
-use deezer_core::models::{Playlist, Track, upgrade_artwork_url};
+use deezer_core::models::{Playlist, PlaylistStatus, Track, upgrade_artwork_url};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext, ClipboardEntry, Context, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
@@ -2043,7 +2043,13 @@ fn render_rename_playlist_modal(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let input_val = store.read(cx).model.rename_playlist_input.clone();
+    let (input_val, selected_status) = {
+        let s = store.read(cx);
+        (
+            s.model.rename_playlist_input.clone(),
+            s.model.rename_playlist_status,
+        )
+    };
     let is_focused = active_input == ActiveInput::RenamePlaylist;
     let s_bg = store.clone();
     let s_cancel = store.clone();
@@ -2084,7 +2090,7 @@ fn render_rename_playlist_modal(
                         .text_size(px(16.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_primary)
-                        .child("Rename playlist"),
+                        .child("Edit playlist"),
                 )
                 .child(
                     div()
@@ -2120,6 +2126,27 @@ fn render_rename_playlist_modal(
                     div()
                         .flex()
                         .items_center()
+                        .gap(px(6.0))
+                        .children(PlaylistStatus::ALL.into_iter().map(|st| {
+                            let s_vis = store.clone();
+                            pill_button(
+                                SharedString::from(format!("rename-pl-vis-{}", st.as_gw_code())),
+                                st.label(),
+                                selected_status == st,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                s_vis.update(cx, |s, cx| {
+                                    s.model.rename_playlist_status = st;
+                                    cx.notify();
+                                });
+                            })
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
                         .justify_end()
                         .gap(px(8.0))
                         .child(
@@ -2134,12 +2161,14 @@ fn render_rename_playlist_modal(
                             ),
                         )
                         .child(
-                            pill_button("rename-pl-save", "Rename", true, theme).on_mouse_down(
+                            pill_button("rename-pl-save", "Save", true, theme).on_mouse_down(
                                 MouseButton::Left,
                                 move |_, _, cx| {
                                     let p = pl_save.clone();
                                     let t = val_save.clone();
-                                    s_save.update(cx, |s, cx| s.rename_playlist(p, t, cx));
+                                    s_save.update(cx, |s, cx| {
+                                        s.update_playlist_details(p, t, selected_status, cx);
+                                    });
                                 },
                             ),
                         ),

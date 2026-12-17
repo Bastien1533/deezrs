@@ -911,6 +911,7 @@ fn permutation_validator_and_library_diff_behave_deterministically() {
             owner: "Me".into(),
             owner_id: "777".into(),
             is_loved_track: false,
+            status: deezer_core::PlaylistStatus::Public,
             checksum: "c1".into(),
             date_mod: "d1".into(),
             track_count: 2,
@@ -938,6 +939,19 @@ fn permutation_validator_and_library_diff_behave_deterministically() {
     assert_eq!(diff.changed_playlist_ids, vec!["101".to_string()]);
     assert!(!diff.favorites_changed);
     assert!(!diff.saved_albums_changed);
+}
+
+#[test]
+fn playlist_status_gw_codes_and_labels_roundtrip() {
+    use deezer_core::PlaylistStatus;
+
+    assert_eq!(PlaylistStatus::Public.as_gw_code(), 0);
+    assert_eq!(PlaylistStatus::Private.as_gw_code(), 1);
+    assert_eq!(PlaylistStatus::Collaborative.as_gw_code(), 2);
+    assert_eq!(PlaylistStatus::from_gw_code(0), PlaylistStatus::Public);
+    assert_eq!(PlaylistStatus::from_gw_code(1), PlaylistStatus::Private);
+    assert_eq!(PlaylistStatus::from_gw_code(2), PlaylistStatus::Collaborative);
+    assert_eq!(PlaylistStatus::Collaborative.label(), "Collaborative");
 }
 
 #[tokio::test]

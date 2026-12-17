@@ -1778,6 +1778,16 @@ impl DeezerClient {
     }
 
     pub async fn create_playlist(&self, title: &str, track_ids: &[String]) -> Result<String> {
+        self.create_playlist_with_status(title, track_ids, crate::models::PlaylistStatus::Public)
+            .await
+    }
+
+    pub async fn create_playlist_with_status(
+        &self,
+        title: &str,
+        track_ids: &[String],
+        status: crate::models::PlaylistStatus,
+    ) -> Result<String> {
         let title = title.trim();
         if title.is_empty() {
             return Err(DeezerError::InvalidInput("empty playlist title".to_string()));
@@ -1790,7 +1800,7 @@ impl DeezerClient {
                     "title": title,
                     "description": "",
                     "songs": songs,
-                    "status": 0,
+                    "status": status.as_gw_code(),
                 }),
             )
             .await?;
@@ -1805,6 +1815,16 @@ impl DeezerClient {
     }
 
     pub async fn rename_playlist(&self, playlist_id: &str, title: &str) -> Result<()> {
+        self.update_playlist(playlist_id, title, crate::models::PlaylistStatus::Public)
+            .await
+    }
+
+    pub async fn update_playlist(
+        &self,
+        playlist_id: &str,
+        title: &str,
+        status: crate::models::PlaylistStatus,
+    ) -> Result<()> {
         self.guard_editable_playlist_id(playlist_id)?;
         let title = title.trim();
         if title.is_empty() {
@@ -1812,7 +1832,11 @@ impl DeezerClient {
         }
         self.gw(
             "playlist.update",
-            &json!({ "playlist_id": playlist_id, "title": title }),
+            &json!({
+                "playlist_id": playlist_id,
+                "title": title,
+                "status": status.as_gw_code(),
+            }),
         )
         .await?;
         Ok(())
@@ -2902,6 +2926,7 @@ fn parse_gw_playlist(p: &Value, loved_tracks_id: &str) -> Playlist {
         owner: value_to_string(p.get("PARENT_USERNAME")),
         owner_id: value_to_string(p.get("PARENT_USER_ID")),
         is_loved_track,
+        status: crate::models::PlaylistStatus::from_gw_code(value_to_u64(p.get("STATUS"))),
         checksum: value_to_string(p.get("CHECKSUM")),
         date_mod: value_to_string(p.get("DATE_MOD")),
         track_count: value_to_u64(p.get("NB_SONG")) as u32,
@@ -2922,6 +2947,13 @@ fn parse_rest_playlist_list(v: Option<&Value>) -> Vec<Playlist> {
                         .get("is_loved_track")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    status: if p.get("collaborative").and_then(Value::as_bool).unwrap_or(false) {
+                        crate::models::PlaylistStatus::Collaborative
+                    } else if !p.get("public").and_then(Value::as_bool).unwrap_or(true) {
+                        crate::models::PlaylistStatus::Private
+                    } else {
+                        crate::models::PlaylistStatus::Public
+                    },
                     checksum: value_to_string(p.get("checksum")),
                     date_mod: value_to_string(p.get("time_mod")),
                     track_count: value_to_u64(p.get("nb_tracks")) as u32,

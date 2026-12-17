@@ -277,10 +277,15 @@ pub fn render_playlist_detail(
     };
 
     let total_ms: u64 = tracks.iter().map(|t| t.duration_ms).sum();
+    let vis_suffix = match pl.status {
+        deezer_core::models::PlaylistStatus::Public => String::new(),
+        other => format!(" · {}", other.label()),
+    };
     let meta = format!(
-        "{} tracks · {}",
+        "{} tracks · {}{}",
         tracks.len(),
-        format_duration_ms(total_ms)
+        format_duration_ms(total_ms),
+        vis_suffix
     );
 
     let displayed = apply_track_sort_and_filter(&tracks, &filter, sort);

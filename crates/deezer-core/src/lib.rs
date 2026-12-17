@@ -36,9 +36,9 @@ pub use live_ws::{
 pub use models::{
     Account, Album, Artist, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, Episode,
     FileSizes, HomeFeedItem, HomeSection, LyricLine, Lyrics, MediaFormat, PlayContext, Playlist,
-    Podcast, PrepareStreamOptions, Profile, RecentlyPlayedItem, SearchResults, SmartTracklist,
-    StreamPlan, Track, build_format_chain, cover_url_from_md5, picture_url_from_md5,
-    replay_gain_string,
+    PlaylistStatus, Podcast, PrepareStreamOptions, Profile, RecentlyPlayedItem, SearchResults,
+    SmartTracklist, StreamPlan, Track, build_format_chain, cover_url_from_md5,
+    picture_url_from_md5, replay_gain_string,
 };
 pub use pipe::{
     DeezerPipeQueueBackend, QUERY_HOME_DYNAMIC_PAGE, QUERY_HOME_FALLBACK, QUERY_RECENTLY_PLAYED,

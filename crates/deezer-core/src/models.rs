@@ -497,6 +497,39 @@ pub struct ArtistPage {
     pub related: Vec<ArtistInfo>,
 }
 
+/// Visibility / collaboration mode of a Deezer playlist (`STATUS` field in GW API).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaylistStatus {
+    #[default]
+    Public = 0,
+    Private = 1,
+    Collaborative = 2,
+}
+
+impl PlaylistStatus {
+    pub const ALL: [Self; 3] = [Self::Public, Self::Private, Self::Collaborative];
+
+    pub const fn as_gw_code(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_gw_code(code: u64) -> Self {
+        match code {
+            1 => Self::Private,
+            2 => Self::Collaborative,
+            _ => Self::Public,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Public => "Public",
+            Self::Private => "Private",
+            Self::Collaborative => "Collaborative",
+        }
+    }
+}
+
 /// Playlist summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Playlist {
@@ -507,6 +540,8 @@ pub struct Playlist {
     pub owner_id: String,
     #[serde(default)]
     pub is_loved_track: bool,
+    #[serde(default)]
+    pub status: PlaylistStatus,
     #[serde(default)]
     pub checksum: String,
     #[serde(default)]

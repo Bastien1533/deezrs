@@ -819,6 +819,7 @@ fn parse_recently_played_node(node: &Value) -> Option<RecentlyPlayedItem> {
                 owner,
                 owner_id,
                 is_loved_track,
+                status: crate::models::PlaylistStatus::Public,
                 checksum: String::new(),
                 date_mod: String::new(),
                 track_count,

@@ -2,3 +2,9 @@
 **/*.rs.bk
 *.pdb
 .DS_Store
+*.har
+*.dmg
+arl.txt
+config.json
+screenshots/
+todo.md

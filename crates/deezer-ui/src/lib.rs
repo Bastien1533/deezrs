@@ -14,7 +14,9 @@ pub use artwork::{
     DEFAULT_DISK_THUMB_MAX_BYTES, DiskThumbCache, LruBudget, select_cover_tier,
 };
 pub use fonts::{BUNDLED_FONTS, FONT_BODY, FONT_DISPLAY, register_fonts};
-pub use icons::{AppAssets, CatalogIcons, FilledIcon, Icon, IconName, all_registered_icon_paths};
+pub use icons::{
+    APP_ICON_PATH, AppAssets, CatalogIcons, FilledIcon, Icon, IconName, all_registered_icon_paths,
+};
 pub use layout::{Breakpoint, SafeAreaInsets};
 pub use platform::{CloudWritePolicy, MemoryPlatform, PlatformCapabilities, UiSettings};
 pub use state::{

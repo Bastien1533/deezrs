@@ -738,8 +738,14 @@ fn track_sort_toggle_and_apply_across_columns() {
 
 #[test]
 fn app_assets_resolves_every_registered_icon_svg() {
-    use deezer_ui::{AppAssets, FilledIcon, all_registered_icon_paths};
+    use deezer_ui::{APP_ICON_PATH, AppAssets, FilledIcon, all_registered_icon_paths};
     use gpui::AssetSource as _;
+
+    let icon_png = AppAssets
+        .load(APP_ICON_PATH)
+        .expect("load app icon")
+        .expect("app icon present");
+    assert!(icon_png.starts_with(b"\x89PNG\r\n\x1a\n"));
 
     let registered = all_registered_icon_paths();
     assert!(registered.len() >= 40);
@@ -778,7 +784,8 @@ fn app_assets_resolves_every_registered_icon_svg() {
     expected.sort();
     expected.dedup();
     assert_eq!(listed, expected);
-    assert_eq!(listed.len(), registered.len());
+    assert!(listed.contains(&APP_ICON_PATH.into()));
+    assert_eq!(listed.len(), registered.len() + 1);
 }
 
 #[test]

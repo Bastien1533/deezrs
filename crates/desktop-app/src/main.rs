@@ -60,6 +60,8 @@ fn main() {
     gpui_platform::application()
         .with_assets(deezer_ui::AppAssets)
         .run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        apply_macos_app_icon();
         if let Err(err) = deezer_ui::register_fonts(cx) {
             tracing::warn!("failed to register bundled fonts: {err}");
         }
@@ -145,4 +147,21 @@ fn main() {
     });
 
     drop(runtime);
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_app_icon() {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{MainThreadMarker, NSData};
+
+    const ICON_BYTES: &[u8] = include_bytes!("../assets/app-icon-512.png");
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let data = NSData::with_bytes(ICON_BYTES);
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let app = NSApplication::sharedApplication(mtm);
+        unsafe { app.setApplicationIconImage(Some(&image)) };
+    }
 }

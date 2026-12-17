@@ -113,7 +113,12 @@ const PAUSE_FILLED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" widt
 
 const STOP_FILLED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /></svg>"#;
 
-/// Unified application `AssetSource` serving solid-fill overrides and the embedded Lucide subset.
+/// Embedded 128×128 PNG application icon served via [`AppAssets`].
+pub const APP_ICON_PATH: &str = "icons/app-icon.png";
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon-128.png");
+
+/// Unified application `AssetSource` serving solid-fill overrides, the app icon,
+/// and the embedded Lucide subset.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AppAssets;
 
@@ -121,6 +126,9 @@ impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         if path.is_empty() {
             return Ok(None);
+        }
+        if path == APP_ICON_PATH {
+            return Ok(Some(Cow::Borrowed(APP_ICON_PNG)));
         }
         for filled in FilledIcon::ALL {
             if path == filled.path_str() {
@@ -132,6 +140,9 @@ impl AssetSource for AppAssets {
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut paths = CatalogIcons.list(path)?;
+        if APP_ICON_PATH.starts_with(path) {
+            paths.push(APP_ICON_PATH.into());
+        }
         for filled in FilledIcon::ALL {
             let p = filled.path_str();
             if p.starts_with(path) {

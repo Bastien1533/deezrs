@@ -9,12 +9,13 @@ use deezer_core::models::{Playlist, Track, upgrade_artwork_url};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext, ClipboardEntry, Context, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Render, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, Styled, Window, div, ease_out_quint, px, uniform_list,
+    ObjectFit, ParentElement, Render, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement, Styled, StyledImage as _, Window, div, ease_out_quint, img, px,
+    uniform_list,
 };
 
 use crate::artwork::select_cover_tier;
-use crate::icons::{FilledIcon, Icon, IconName};
+use crate::icons::{APP_ICON_PATH, FilledIcon, Icon, IconName};
 use crate::layout::Breakpoint;
 use crate::platform::CloudWritePolicy;
 use crate::state::{AppStore, CloudWriteAction, OverlayState, Route};
@@ -784,19 +785,11 @@ fn render_sidebar(
                             });
                         })
                         .child(
-                            div()
+                            img(APP_ICON_PATH)
                                 .w(px(24.0))
                                 .h(px(24.0))
                                 .rounded(px(6.0))
-                                .bg(theme.accent_violet)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    Icon::filled(FilledIcon::Heart)
-                                        .small()
-                                        .color(theme.text_primary),
-                                ),
+                                .object_fit(ObjectFit::Cover),
                         )
                         .when(show_labels, |d| {
                             d.child(
@@ -804,7 +797,7 @@ fn render_sidebar(
                                     .font_family(theme.font_display)
                                     .text_size(px(20.0))
                                     .text_color(theme.text_primary)
-                                    .child("deezer"),
+                                    .child("deezrs"),
                             )
                         }),
                 )

@@ -210,6 +210,12 @@ impl RootView {
         let ks = &event.keystroke;
         let cmd_or_ctrl = ks.modifiers.platform || ks.modifiers.control;
 
+        #[cfg(target_os = "macos")]
+        if ks.modifiers.platform && ks.key.eq_ignore_ascii_case("q") {
+            cx.quit();
+            return;
+        }
+
         // Paste into active text field (Cmd+V / Ctrl+V)
         if cmd_or_ctrl && ks.key.eq_ignore_ascii_case("v") && self.active_input != ActiveInput::None
         {

@@ -10,12 +10,15 @@ use deezer_audio::player::AudioPlayer;
 use deezer_core::cache::MediaCache;
 use deezer_ui::{AppStore, PlatformCapabilities, RootView};
 use gpui::{
-    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, px, size,
 };
 use tokio::sync::mpsc;
 
 use crate::config::DesktopPlatform;
 use crate::media_controls::{DesktopMediaControls, MediaCommand};
+
+actions!(deezrs, [Quit]);
 
 fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -62,6 +65,14 @@ fn main() {
         .run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         apply_macos_app_icon();
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        #[cfg(target_os = "macos")]
+        {
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.set_menus(vec![
+                Menu::new("deezrs").items(vec![MenuItem::action("Quit deezrs", Quit)]),
+            ]);
+        }
         if let Err(err) = deezer_ui::register_fonts(cx) {
             tracing::warn!("failed to register bundled fonts: {err}");
         }

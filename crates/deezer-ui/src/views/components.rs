@@ -9,8 +9,10 @@ use deezer_core::models::{Album, ArtistInfo, Playlist, Track, upgrade_artwork_ur
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ObjectFit, ParentElement, SharedString, Styled, StyledImage, div,
-    ease_in_out, ease_out_quint, img, pulsating_between, px, relative,
+    ease_in_out, img, pulsating_between, px, relative,
 };
+#[cfg(not(target_os = "windows"))]
+use gpui::ease_out_quint;
 
 use crate::artwork::{ArtworkLookup, fnv1a_64, select_cover_tier};
 use crate::icons::{FilledIcon, Icon, IconName};

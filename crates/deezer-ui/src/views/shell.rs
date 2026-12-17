@@ -23,8 +23,8 @@ use crate::theme::{ThemeTokens, quality_badge};
 use crate::views::components::{cover_box, icon_button, pill_button, pill_button_icon, text_caret};
 use crate::views::player_bar::PlayerBarView;
 use crate::views::{
-    artist, connect, detail, downloads, home, library, login, player_bar, queue_overlay, search,
-    settings,
+    artist, connect, detail, downloads, explore, home, library, login, player_bar, queue_overlay,
+    search, settings,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -662,16 +662,10 @@ fn render_route_body(
             store,
             cx,
         ),
-        Route::Explore => home::render_home(
-            bp,
-            true,
-            home_recent_scroll,
-            home_charts_scroll,
-            home_feed_scrolls,
-            theme,
-            store,
-            cx,
-        ),
+        Route::Explore => explore::render_explore(bp, home_feed_scrolls, theme, store, cx),
+        Route::ChannelDetail(_) => {
+            explore::render_channel_detail(bp, home_feed_scrolls, theme, store, cx)
+        }
         Route::Search => search::render_search(theme, store, cx),
         Route::FavouriteTracks => detail::render_favorites_detail(
             active_input,

@@ -35,7 +35,8 @@ pub use live_ws::{
 };
 pub use models::{
     Account, Album, Artist, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, Episode,
-    FileSizes, HomeFeedItem, HomeSection, LyricLine, Lyrics, MediaFormat, PlayContext, Playlist,
+    ExploreChannelTile, ExploreItem, ExploreLayout, ExplorePage, ExploreSection, FileSizes,
+    HomeFeedItem, HomeSection, LyricLine, Lyrics, MediaFormat, PlayContext, Playlist,
     PlaylistStatus, Podcast, PrepareStreamOptions, Profile, RecentlyPlayedItem, SearchResults,
     SmartTracklist, StreamPlan, Track, build_format_chain, cover_url_from_md5,
     picture_url_from_md5, replay_gain_string,

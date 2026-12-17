@@ -1267,6 +1267,7 @@ pub fn route_title(route: &Route) -> &'static str {
         Route::PlaylistDetail(_) => "Playlist",
         Route::SmartTracklistDetail(_) => "Smart tracklist",
         Route::ArtistDetail(_) => "Artist",
+        Route::ChannelDetail(_) => "Channel",
         Route::Settings => "Settings",
     }
 }

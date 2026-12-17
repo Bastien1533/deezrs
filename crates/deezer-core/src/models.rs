@@ -950,3 +950,54 @@ pub fn upgrade_artwork_url(url: &str, target_size: u32) -> String {
     }
     url.to_string()
 }
+
+/// Layout hint for a Deezer channel/explore page section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExploreLayout {
+    #[default]
+    HorizontalGrid,
+    LargeCard,
+    Grid,
+}
+
+/// Channel/genre tile in Deezer Explore & channel pages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExploreChannelTile {
+    pub id: String,
+    pub title: String,
+    pub target: String,
+    pub background_color: Option<String>,
+    pub artwork_url: String,
+}
+
+/// Item inside an [`ExploreSection`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ExploreItem {
+    Channel(ExploreChannelTile),
+    Playlist {
+        playlist: Playlist,
+        subtitle: String,
+    },
+    Album {
+        album: Album,
+        subtitle: String,
+    },
+    Podcast(Podcast),
+    Track(Box<Track>),
+}
+
+/// Section from Deezer's `channels/explore/explore-tab` or `/channels/<slug>` page.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExploreSection {
+    pub id: String,
+    pub title: Option<String>,
+    pub layout: ExploreLayout,
+    pub items: Vec<ExploreItem>,
+}
+
+/// Parsed Deezer Explore or Channel page.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExplorePage {
+    pub title: String,
+    pub sections: Vec<ExploreSection>,
+}

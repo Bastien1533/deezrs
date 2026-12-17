@@ -5,6 +5,7 @@ pub mod components;
 pub mod connect;
 pub mod detail;
 pub mod downloads;
+pub mod explore;
 pub mod home;
 pub mod library;
 pub mod login;

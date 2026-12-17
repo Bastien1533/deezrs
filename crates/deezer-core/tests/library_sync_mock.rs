@@ -1084,3 +1084,84 @@ async fn pipe_recently_played_parses_albums_playlists_artists_podcasts_and_flow(
     let generic_zero = client.flow_config("0").await.expect("zero flow");
     assert_eq!(generic_zero[1].id, "222");
 }
+
+#[test]
+fn parse_explore_html_extracts_channels_spotlight_and_genre_grid() {
+    use deezer_core::{ExploreItem, ExploreLayout, client::parse_explore_html_or_json};
+
+    let html = r##"<!doctype html><html><body><script>window.__DZR_APP_STATE__ = {
+        "title": "Explore",
+        "sections": [
+            {
+                "group_id": "top-channels",
+                "layout": "horizontal-grid",
+                "title": null,
+                "items": [
+                    {
+                        "id": null,
+                        "type": "channel",
+                        "title": "Podcasts",
+                        "target": "/channels/podcasts",
+                        "pictures": [{"md5": "1d947a55e5df739b601bdb707cf7243f", "type": "misc"}]
+                    }
+                ]
+            },
+            {
+                "group_id": "spotlight",
+                "layout": "large-card",
+                "title": "Discover something new",
+                "items": [
+                    {
+                        "id": "8840851662",
+                        "type": "playlist",
+                        "title": "100% SDM",
+                        "subtitle": "50 tracks - 43 790 fans",
+                        "data": {
+                            "PLAYLIST_ID": "8840851662",
+                            "TITLE": "100% SDM",
+                            "PLAYLIST_PICTURE": "d2768bd697949568d876811e0c761e98",
+                            "PICTURE_TYPE": "playlist",
+                            "NB_SONG": 50
+                        }
+                    }
+                ]
+            },
+            {
+                "group_id": "explore-all",
+                "layout": "grid",
+                "title": "Explore all",
+                "items": [
+                    {
+                        "id": "90c81be3",
+                        "type": "channel",
+                        "title": "Charts",
+                        "target": "/channels/charts",
+                        "background_color": "#A238FF"
+                    }
+                ]
+            }
+        ]
+    };</script></body></html>"##;
+
+    let page = parse_explore_html_or_json(html).expect("parsed explore page");
+    assert_eq!(page.title, "Explore");
+    assert_eq!(page.sections.len(), 3);
+    assert_eq!(page.sections[0].layout, ExploreLayout::HorizontalGrid);
+    assert!(page.sections[0].title.is_none());
+    match &page.sections[0].items[0] {
+        ExploreItem::Channel(ch) => {
+            assert_eq!(ch.title, "Podcasts");
+            assert_eq!(ch.target, "/channels/podcasts");
+            assert!(ch.artwork_url.contains("misc/1d947a55e5df739b601bdb707cf7243f"));
+        }
+        other => panic!("expected channel, got {other:?}"),
+    }
+    assert_eq!(page.sections[1].layout, ExploreLayout::LargeCard);
+    assert_eq!(page.sections[2].layout, ExploreLayout::Grid);
+    match &page.sections[2].items[0] {
+        ExploreItem::Channel(ch) => {
+            assert_eq!(ch.background_color.as_deref(), Some("#A238FF"));
+        }
+        other => panic!("expected genre channel, got {other:?}"),
+    }
+}

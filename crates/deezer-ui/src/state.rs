@@ -62,6 +62,7 @@ pub enum Route {
     PlaylistDetail(String),
     SmartTracklistDetail(String),
     ArtistDetail(String),
+    ChannelDetail(String),
     Settings,
 }
 
@@ -681,6 +682,12 @@ pub struct AppModel {
     pub queue_sync: QueueSyncEngine,
     pub queue_sync_conflict_device: Option<String>,
     pub queue_sync_conflict_track_count: usize,
+
+    // Official Explore & Channel pages (`channels/explore/explore-tab`)
+    pub explore_page: Option<deezer_core::ExplorePage>,
+    pub explore_loading: bool,
+    pub channel_page: Option<(String, deezer_core::ExplorePage)>,
+    pub channel_loading: bool,
 }
 
 impl AppModel {
@@ -795,6 +802,10 @@ impl AppModel {
             },
             queue_sync_conflict_device: None,
             queue_sync_conflict_track_count: 0,
+            explore_page: None,
+            explore_loading: false,
+            channel_page: None,
+            channel_loading: false,
         }
     }
 
@@ -1749,6 +1760,9 @@ impl AppStore {
                 }
             }
             Route::Explore => {
+                if self.model.explore_page.is_none() {
+                    self.load_explore(cx);
+                }
                 if self.model.charts.is_none() {
                     self.load_dashboard(cx);
                 }
@@ -1842,6 +1856,74 @@ impl AppStore {
     // -------------------------------------------------------------------------
     // Authentication & Data Loading
     // -------------------------------------------------------------------------
+
+    pub fn load_explore(&mut self, cx: &mut Context<Self>) {
+        if self.model.explore_loading {
+            return;
+        }
+        let client = match self.client.clone() {
+            Some(c) => c,
+            None => match DeezerClient::new("") {
+                Ok(c) => Arc::new(c),
+                Err(_) => return,
+            },
+        };
+        self.model.explore_loading = true;
+        cx.notify();
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.fetch_explore_page().await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                store.model.explore_loading = false;
+                match res {
+                    Ok(Ok(page)) => store.model.explore_page = Some(page),
+                    Ok(Err(err)) => {
+                        tracing::warn!(error = %err, "failed to load Explore page");
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_channel(&mut self, target: String, title: String, cx: &mut Context<Self>) {
+        if target == "/channels/podcasts" {
+            self.navigate(Route::Podcasts, cx);
+            return;
+        }
+        let client = match self.client.clone() {
+            Some(c) => c,
+            None => match DeezerClient::new("") {
+                Ok(c) => Arc::new(c),
+                Err(_) => return,
+            },
+        };
+        self.model.channel_loading = true;
+        self.model.channel_page = Some((title.clone(), deezer_core::ExplorePage::default()));
+        self.navigate(Route::ChannelDetail(target.clone()), cx);
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { client.fetch_channel_page(&target).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                store.model.channel_loading = false;
+                match res {
+                    Ok(Ok(page)) => store.model.channel_page = Some((title, page)),
+                    Ok(Err(err)) => {
+                        store.model.status_banner = Some(format!("Channel unavailable: {err}"));
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 
     pub fn load_public_charts(&mut self, cx: &mut Context<Self>) {
         let Ok(client) = DeezerClient::new("") else {

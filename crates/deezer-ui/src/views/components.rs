@@ -1271,4 +1271,34 @@ pub fn route_title(route: &Route) -> &'static str {
     }
 }
 
+/// Blinking vertical text-cursor caret rendered inside an active text input.
+pub fn text_caret(
+    id: impl Into<SharedString>,
+    theme: &ThemeTokens,
+    reduced_motion: bool,
+) -> AnyElement {
+    let caret = div()
+        .w(px(1.5))
+        .h(px(15.0))
+        .flex_none()
+        .rounded(px(1.0))
+        .bg(theme.accent);
+    if reduced_motion {
+        return caret.into_any_element();
+    }
+    caret
+        .with_animation(
+            id.into(),
+            Animation::new(Duration::from_millis(1060))
+                .repeat_synced()
+                .with_easing(pulsating_between(0.0, 1.0))
+                .with_max_fps(30.0),
+            |el, delta| {
+                let alpha = if delta >= 0.45 { 1.0 } else { 0.0 };
+                el.opacity(alpha)
+            },
+        )
+        .into_any_element()
+}
+
 use gpui::prelude::FluentBuilder as _;

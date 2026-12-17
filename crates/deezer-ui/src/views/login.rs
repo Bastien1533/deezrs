@@ -10,7 +10,7 @@ use crate::icons::{FilledIcon, Icon};
 use crate::state::{AppStore, AuthErrorKind, Route};
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
-use crate::views::components::pill_button;
+use crate::views::components::{pill_button, text_caret};
 use crate::views::shell::ActiveInput;
 
 pub fn render_login(
@@ -19,13 +19,14 @@ pub fn render_login(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (arl_input, loading, err_kind, dl_count) = {
+    let (arl_input, loading, err_kind, dl_count, reduced_motion) = {
         let s = store.read(cx);
         (
             s.model.arl_input.clone(),
             s.model.auth_loading,
             s.model.auth_error.clone(),
             s.model.local_files.len(),
+            s.model.settings.reduced_motion,
         )
     };
 
@@ -141,7 +142,10 @@ pub fn render_login(
                         } else {
                             gpui::transparent_black()
                         })
-                        .cursor_pointer()
+                        .cursor_text()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
                         .text_size(px(13.0))
                         .text_color(if arl_input.is_empty() {
                             theme.text_muted
@@ -154,7 +158,14 @@ pub fn render_login(
                                 view.set_active_input(ActiveInput::Arl, cx);
                             }),
                         )
-                        .child(arl_preview),
+                        .children((active_input == ActiveInput::Arl && arl_input.is_empty()).then(
+                            || text_caret("caret-login-arl", theme, reduced_motion),
+                        ))
+                        .child(arl_preview)
+                        .children(
+                            (active_input == ActiveInput::Arl && !arl_input.is_empty())
+                                .then(|| text_caret("caret-login-arl", theme, reduced_motion)),
+                        ),
                 )
                 .child(
                     div()

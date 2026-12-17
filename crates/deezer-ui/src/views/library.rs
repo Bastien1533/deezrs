@@ -18,17 +18,21 @@ use crate::platform::CloudWritePolicy;
 use crate::state::AppStore;
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
-use crate::views::components::{album_card, artist_circle_card, cover_box, pill_button, playlist_card};
+use crate::views::components::{
+    album_card, artist_circle_card, cover_box, pill_button, playlist_card, text_caret,
+};
+use crate::views::shell::ActiveInput;
 
 pub fn render_playlists_grid(
     bp: Breakpoint,
     content_width: f32,
+    active_input: ActiveInput,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
     on_focus_new_pl: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
 ) -> AnyElement {
-    let (playlists, show_new, new_title, new_status, filter, read_only) = {
+    let (playlists, show_new, new_title, new_status, filter, read_only, reduced_motion) = {
         let s = store.read(cx);
         (
             Arc::clone(&s.model.user_playlists),
@@ -37,6 +41,7 @@ pub fn render_playlists_grid(
             s.model.new_playlist_status,
             s.model.library_filter.clone(),
             s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly,
+            s.model.settings.reduced_motion,
         )
     };
 
@@ -150,17 +155,31 @@ pub fn render_playlists_grid(
                         .child(
                             div()
                                 .flex_1()
+                                .cursor_text()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
                                 .text_size(px(13.0))
                                 .text_color(if new_title.is_empty() {
                                     theme.text_muted
                                 } else {
                                     theme.text_primary
                                 })
+                                .when(
+                                    active_input == ActiveInput::NewPlaylist
+                                        && new_title.is_empty(),
+                                    |d| d.child(text_caret("caret-new-pl", theme, reduced_motion)),
+                                )
                                 .child(if new_title.is_empty() {
                                     "Type new playlist title and press Enter...".to_string()
                                 } else {
                                     new_title.clone()
-                                }),
+                                })
+                                .when(
+                                    active_input == ActiveInput::NewPlaylist
+                                        && !new_title.is_empty(),
+                                    |d| d.child(text_caret("caret-new-pl", theme, reduced_motion)),
+                                ),
                         )
                         .child(
                             pill_button("lib-create-submit", "Create", true, theme).on_mouse_down(

@@ -17,7 +17,7 @@ use crate::icons::{FilledIcon, IconName};
 use crate::state::{AppStore, DownloadRow, DownloadsTab};
 use crate::theme::{ThemeTokens, format_speed_bps, quality_badge, quality_badge_label};
 use crate::views::RootView;
-use crate::views::components::{icon_button, pill_button, underline_tab};
+use crate::views::components::{icon_button, pill_button, text_caret, underline_tab};
 use crate::views::shell::ActiveInput;
 
 pub fn render_downloads(
@@ -691,7 +691,10 @@ fn render_settings_tab(
                                                 gpui::transparent_black()
                                             },
                                         )
-                                        .cursor_pointer()
+                                        .cursor_text()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.0))
                                         .text_size(px(13.0))
                                         .text_color(theme.text_primary)
                                         .on_mouse_down(
@@ -703,11 +706,33 @@ fn render_settings_tab(
                                                 );
                                             }),
                                         )
+                                        .when(
+                                            active_input == ActiveInput::FolderTemplate
+                                                && settings.folder_template.is_empty(),
+                                            |d| {
+                                                d.child(text_caret(
+                                                    "caret-dl-folder",
+                                                    theme,
+                                                    settings.reduced_motion,
+                                                ))
+                                            },
+                                        )
                                         .child(if settings.folder_template.is_empty() {
                                             "%albumartist%/%album%".to_string()
                                         } else {
                                             settings.folder_template.clone()
-                                        }),
+                                        })
+                                        .when(
+                                            active_input == ActiveInput::FolderTemplate
+                                                && !settings.folder_template.is_empty(),
+                                            |d| {
+                                                d.child(text_caret(
+                                                    "caret-dl-folder",
+                                                    theme,
+                                                    settings.reduced_motion,
+                                                ))
+                                            },
+                                        ),
                                 ),
                         )
                         .child(
@@ -738,7 +763,10 @@ fn render_settings_tab(
                                                 gpui::transparent_black()
                                             },
                                         )
-                                        .cursor_pointer()
+                                        .cursor_text()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.0))
                                         .text_size(px(13.0))
                                         .text_color(theme.text_primary)
                                         .on_mouse_down(
@@ -750,11 +778,33 @@ fn render_settings_tab(
                                                 );
                                             }),
                                         )
+                                        .when(
+                                            active_input == ActiveInput::TrackTemplate
+                                                && settings.track_template.is_empty(),
+                                            |d| {
+                                                d.child(text_caret(
+                                                    "caret-dl-track",
+                                                    theme,
+                                                    settings.reduced_motion,
+                                                ))
+                                            },
+                                        )
                                         .child(if settings.track_template.is_empty() {
                                             "%tracknumber% - %artist% - %title%".to_string()
                                         } else {
                                             settings.track_template.clone()
-                                        }),
+                                        })
+                                        .when(
+                                            active_input == ActiveInput::TrackTemplate
+                                                && !settings.track_template.is_empty(),
+                                            |d| {
+                                                d.child(text_caret(
+                                                    "caret-dl-track",
+                                                    theme,
+                                                    settings.reduced_motion,
+                                                ))
+                                            },
+                                        ),
                                 ),
                         ),
                 )

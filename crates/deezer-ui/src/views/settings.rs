@@ -10,7 +10,7 @@ use crate::platform::CloudWritePolicy;
 use crate::state::{AppStore, NowPlayingTab, Route};
 use crate::theme::{ThemePreset, ThemeTokens};
 use crate::views::RootView;
-use crate::views::components::pill_button;
+use crate::views::components::{pill_button, text_caret};
 use crate::views::shell::ActiveInput;
 
 pub fn render_settings(
@@ -158,7 +158,10 @@ pub fn render_settings(
                         } else {
                             gpui::transparent_black()
                         })
-                        .cursor_pointer()
+                        .cursor_text()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
                         .text_size(px(13.0))
                         .text_color(if arl_input.is_empty() {
                             theme.text_muted
@@ -171,12 +174,20 @@ pub fn render_settings(
                                 view.set_active_input(ActiveInput::Arl, cx);
                             }),
                         )
+                        .children((active_input == ActiveInput::Arl && arl_input.is_empty()).then(
+                            || text_caret("caret-settings-arl", theme, settings.reduced_motion),
+                        ))
                         .child(if arl_input.is_empty() {
                             "Paste ARL cookie token (click here, then Cmd/Ctrl+V or type)..."
                                 .to_string()
                         } else {
                             mask_arl(&arl_input)
-                        }),
+                        })
+                        .children(
+                            (active_input == ActiveInput::Arl && !arl_input.is_empty()).then(
+                                || text_caret("caret-settings-arl", theme, settings.reduced_motion),
+                            ),
+                        ),
                 )
                 .child(
                     pill_button(

@@ -23,9 +23,10 @@ use crate::state::{
 use crate::theme::{ThemeTokens, format_duration_ms};
 use crate::views::RootView;
 use crate::views::components::{
-    TrackColumns, accent_play_circle, cover_box, icon_button, pill_button_icon, track_row,
-    track_sort_bar, track_table_header,
+    TrackColumns, accent_play_circle, cover_box, icon_button, pill_button_icon, text_caret,
+    track_row, track_sort_bar, track_table_header,
 };
+use crate::views::shell::ActiveInput;
 
 /// Render `AlbumDetailView`.
 pub fn render_album_detail(
@@ -246,12 +247,13 @@ pub fn render_album_detail(
 
 /// Render `PlaylistDetailView`.
 pub fn render_playlist_detail(
+    active_input: ActiveInput,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
     on_focus_filter: impl Fn(&mut RootView, &mut Context<RootView>) + Clone + 'static,
 ) -> AnyElement {
-    let (detail, loading, filter, sort, user_id, read_only) = {
+    let (detail, loading, filter, sort, user_id, read_only, reduced_motion) = {
         let s = store.read(cx);
         (
             s.model.detail_playlist.clone(),
@@ -260,6 +262,7 @@ pub fn render_playlist_detail(
             s.model.playlist_sort,
             s.model.account.user_id.clone(),
             s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly,
+            s.model.settings.reduced_motion,
         )
     };
 
@@ -418,7 +421,7 @@ pub fn render_playlist_detail(
                             )
                         }),
                 )
-                .child(inline_filter_box(&filter, theme, cx, on_focus_filter)),
+                .child(inline_filter_box(&filter, active_input == ActiveInput::DetailFilter, reduced_motion, theme, cx, on_focus_filter)),
         )
         .child(render_track_table(
             &format!("pl-{}", pl.id),
@@ -439,18 +442,20 @@ pub fn render_playlist_detail(
 /// Render a read-only `SmartTracklist` detail page (Home "Made for you, every
 /// day" cards such as *My top November* / *Electro Pop*).
 pub fn render_smart_tracklist_detail(
+    active_input: ActiveInput,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
     on_focus_filter: impl Fn(&mut RootView, &mut Context<RootView>) + Clone + 'static,
 ) -> AnyElement {
-    let (detail, loading, filter, sort) = {
+    let (detail, loading, filter, sort, reduced_motion) = {
         let s = store.read(cx);
         (
             s.model.detail_smart_tracklist.clone(),
             s.model.detail_loading,
             s.model.detail_filter.clone(),
             s.model.smarttracklist_sort,
+            s.model.settings.reduced_motion,
         )
     };
 
@@ -611,7 +616,7 @@ pub fn render_smart_tracklist_detail(
                             }),
                         ),
                 )
-                .child(inline_filter_box(&filter, theme, cx, on_focus_filter)),
+                .child(inline_filter_box(&filter, active_input == ActiveInput::DetailFilter, reduced_motion, theme, cx, on_focus_filter)),
         )
         .child(render_track_table(
             &format!("stl-{}", meta.id),
@@ -631,12 +636,13 @@ pub fn render_smart_tracklist_detail(
 
 /// Render `FavouriteTracksView` (matches `Screenshot 2026-12-16 at 15.03.01.png` with purple heart hero).
 pub fn render_favorites_detail(
+    active_input: ActiveInput,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
     on_focus_filter: impl Fn(&mut RootView, &mut Context<RootView>) + Clone + 'static,
 ) -> AnyElement {
-    let (tracks, account_name, filter, sort) = {
+    let (tracks, account_name, filter, sort, reduced_motion) = {
         let s = store.read(cx);
         (
             s.model.favorites.clone(),
@@ -647,6 +653,7 @@ pub fn render_favorites_detail(
             },
             s.model.detail_filter.clone(),
             s.model.favorites_sort,
+            s.model.settings.reduced_motion,
         )
     };
 
@@ -758,7 +765,7 @@ pub fn render_favorites_detail(
                                 }),
                         ),
                 )
-                .child(inline_filter_box(&filter, theme, cx, on_focus_filter)),
+                .child(inline_filter_box(&filter, active_input == ActiveInput::DetailFilter, reduced_motion, theme, cx, on_focus_filter)),
         )
         .child(render_track_table(
             "favorites",
@@ -778,6 +785,8 @@ pub fn render_favorites_detail(
 
 fn inline_filter_box(
     value: &str,
+    is_focused: bool,
+    reduced_motion: bool,
     theme: &ThemeTokens,
     cx: &mut Context<RootView>,
     on_focus_filter: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
@@ -789,6 +798,12 @@ fn inline_filter_box(
         .px(px(12.0))
         .rounded(px(8.0))
         .bg(theme.bg_surface)
+        .border_1()
+        .border_color(if is_focused {
+            theme.accent.into()
+        } else {
+            gpui::transparent_black()
+        })
         .cursor_text()
         .flex()
         .items_center()
@@ -807,17 +822,31 @@ fn inline_filter_box(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .overflow_hidden()
                 .text_size(px(12.0))
                 .text_color(if value.is_empty() {
                     theme.text_muted
                 } else {
                     theme.text_primary
                 })
-                .truncate()
-                .child(if value.is_empty() {
-                    "Search within tracks...".to_string()
-                } else {
-                    value.to_string()
+                .when(is_focused && value.is_empty(), |d| {
+                    d.child(text_caret("caret-detail-filter", theme, reduced_motion))
+                })
+                .child(
+                    div()
+                        .truncate()
+                        .child(if value.is_empty() {
+                            "Search within tracks...".to_string()
+                        } else {
+                            value.to_string()
+                        }),
+                )
+                .when(is_focused && !value.is_empty(), |d| {
+                    d.child(text_caret("caret-detail-filter", theme, reduced_motion))
                 }),
         )
         .into_any_element()

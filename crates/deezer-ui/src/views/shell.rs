@@ -20,7 +20,7 @@ use crate::layout::Breakpoint;
 use crate::platform::CloudWritePolicy;
 use crate::state::{AppStore, CloudWriteAction, OverlayState, Route};
 use crate::theme::{ThemeTokens, quality_badge};
-use crate::views::components::{cover_box, icon_button, pill_button, pill_button_icon};
+use crate::views::components::{cover_box, icon_button, pill_button, pill_button_icon, text_caret};
 use crate::views::player_bar::PlayerBarView;
 use crate::views::{
     artist, connect, detail, downloads, home, library, login, player_bar, queue_overlay, search,
@@ -640,6 +640,7 @@ fn render_route_body(
         ),
         Route::Search => search::render_search(theme, store, cx),
         Route::FavouriteTracks => detail::render_favorites_detail(
+            active_input,
             theme,
             store,
             cx,
@@ -648,6 +649,7 @@ fn render_route_body(
         Route::Playlists => library::render_playlists_grid(
             bp,
             content_width,
+            active_input,
             theme,
             store,
             cx,
@@ -659,12 +661,14 @@ fn render_route_body(
         Route::Downloads => downloads::render_downloads(active_input, theme, store, cx),
         Route::AlbumDetail(_) => detail::render_album_detail(theme, store, cx),
         Route::PlaylistDetail(_) => detail::render_playlist_detail(
+            active_input,
             theme,
             store,
             cx,
             |view, cx| view.set_active_input(ActiveInput::DetailFilter, cx),
         ),
         Route::SmartTracklistDetail(_) => detail::render_smart_tracklist_detail(
+            active_input,
             theme,
             store,
             cx,
@@ -1308,6 +1312,7 @@ fn render_top_header(
     let q_clone = search_query.to_string();
 
     let search_focused = active_input == ActiveInput::Search;
+    let reduced_motion = store.read(cx).model.settings.reduced_motion;
 
     div()
         .h(px(56.0))
@@ -1333,7 +1338,7 @@ fn render_top_header(
                 } else {
                     gpui::transparent_black()
                 })
-                .cursor_pointer()
+                .cursor_text()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1360,17 +1365,30 @@ fn render_top_header(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .truncate()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .overflow_hidden()
                                 .text_size(px(13.0))
                                 .text_color(if search_query.is_empty() {
                                     theme.text_muted
                                 } else {
                                     theme.text_primary
                                 })
-                                .child(if search_query.is_empty() {
-                                    "Artists, tracks, podcasts...".to_string()
-                                } else {
-                                    search_query.to_string()
+                                .when(search_focused && search_query.is_empty(), |d| {
+                                    d.child(text_caret("caret-search", theme, reduced_motion))
+                                })
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(if search_query.is_empty() {
+                                            "Artists, tracks, podcasts...".to_string()
+                                        } else {
+                                            search_query.to_string()
+                                        }),
+                                )
+                                .when(search_focused && !search_query.is_empty(), |d| {
+                                    d.child(text_caret("caret-search", theme, reduced_motion))
                                 }),
                         ),
                 )
@@ -2101,11 +2119,12 @@ fn render_rename_playlist_modal(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (input_val, selected_status) = {
+    let (input_val, selected_status, reduced_motion) = {
         let s = store.read(cx);
         (
             s.model.rename_playlist_input.clone(),
             s.model.rename_playlist_status,
+            s.model.settings.reduced_motion,
         )
     };
     let is_focused = active_input == ActiveInput::RenamePlaylist;
@@ -2162,6 +2181,7 @@ fn render_rename_playlist_modal(
                         .cursor_text()
                         .flex()
                         .items_center()
+                        .gap(px(2.0))
                         .text_size(px(13.0))
                         .text_color(if input_val.is_empty() {
                             theme.text_muted
@@ -2174,10 +2194,16 @@ fn render_rename_playlist_modal(
                                 view.set_active_input(ActiveInput::RenamePlaylist, cx);
                             }),
                         )
+                        .when(is_focused && input_val.is_empty(), |d| {
+                            d.child(text_caret("caret-rename-pl", theme, reduced_motion))
+                        })
                         .child(if input_val.is_empty() {
                             "Playlist title...".to_string()
                         } else {
-                            input_val
+                            input_val.clone()
+                        })
+                        .when(is_focused && !input_val.is_empty(), |d| {
+                            d.child(text_caret("caret-rename-pl", theme, reduced_motion))
                         }),
                 )
                 .child(

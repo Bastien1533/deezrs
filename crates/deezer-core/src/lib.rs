@@ -8,6 +8,7 @@ pub mod client;
 pub mod crypto;
 pub mod downloader;
 pub mod error;
+pub mod explore;
 pub mod library_sync;
 pub mod live_ws;
 pub mod models;

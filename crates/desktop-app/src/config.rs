@@ -190,75 +190,62 @@ impl DesktopConfig {
     }
 }
 
-/// Concrete desktop [`PlatformCapabilities`] backed by `directories` and OS keychain.
+/// Concrete desktop [`PlatformCapabilities`] backed by `directories` (`config.json` + `0600` `arl.txt`).
 pub struct DesktopPlatform {
     config_path: PathBuf,
+    arl_path: PathBuf,
     cache_dir: PathBuf,
     download_dir: PathBuf,
-    use_keyring: bool,
 }
-
-const KEYRING_SERVICE: &str = "org.opendeezer.deezrs";
-const KEYRING_ARL_USER: &str = "deezer-arl";
 
 impl DesktopPlatform {
     pub fn discover() -> Self {
         if let Some(proj) = ProjectDirs::from("org", "OpenDeezer", "deezrs") {
+            let config_dir = proj.config_dir();
             Self {
-                config_path: proj.config_dir().join("config.json"),
+                config_path: config_dir.join("config.json"),
+                arl_path: config_dir.join("arl.txt"),
                 cache_dir: proj.cache_dir().join("media"),
                 download_dir: default_music_dir(),
-                use_keyring: true,
             }
         } else {
             let base = std::env::temp_dir().join("deezrs");
             Self {
                 config_path: base.join("config.json"),
+                arl_path: base.join("arl.txt"),
                 cache_dir: base.join("cache"),
                 download_dir: default_music_dir(),
-                use_keyring: true,
             }
         }
     }
 
     #[cfg(test)]
     pub fn with_paths(config_path: PathBuf, cache_dir: PathBuf, download_dir: PathBuf) -> Self {
+        let arl_path = config_path.with_file_name("arl.txt");
         Self {
             config_path,
+            arl_path,
             cache_dir,
             download_dir,
-            use_keyring: false,
         }
     }
 
-    fn keyring_get_arl(&self) -> Option<String> {
-        if !self.use_keyring {
-            return None;
-        }
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ARL_USER).ok()?;
-        match entry.get_password() {
-            Ok(v) if !v.trim().is_empty() => Some(v),
-            _ => None,
-        }
+    fn read_arl_file(&self) -> Option<String> {
+        let raw = fs::read_to_string(&self.arl_path).ok()?;
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
 
-    fn keyring_set_arl(&self, arl: &str) -> Result<(), String> {
-        if !self.use_keyring {
-            return Err("keyring disabled".to_string());
-        }
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ARL_USER)
-            .map_err(|e| format!("keyring entry: {e}"))?;
-        entry
-            .set_password(arl)
-            .map_err(|e| format!("keyring store: {e}"))
-    }
-
-    fn keyring_delete_arl(&self) {
-        if !self.use_keyring {
-            return;
-        }
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ARL_USER) {
-            let _ = entry.delete_credential();
+    fn save_arl_file(&self, arl: Option<&str>) -> Result<(), String> {
+        match arl.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tok) => atomic_write_0600(&self.arl_path, tok.as_bytes()),
+            None => {
+                if self.arl_path.exists() {
+                    fs::remove_file(&self.arl_path)
+                        .map_err(|e| format!("remove arl file: {e}"))?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -279,23 +266,33 @@ impl DesktopPlatform {
     }
 
     pub fn save_desktop_config(&self, cfg: &DesktopConfig) -> Result<(), String> {
-        if let Some(parent) = self.config_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create config dir: {e}"))?;
-        }
         let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize config: {e}"))?;
-        let tmp_path = self.config_path.with_extension("json.tmp");
-        fs::write(&tmp_path, json.as_bytes()).map_err(|e| format!("write temp config: {e}"))?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let perm = fs::Permissions::from_mode(0o600);
-            fs::set_permissions(&tmp_path, perm).map_err(|e| format!("chmod config: {e}"))?;
-        }
-
-        fs::rename(&tmp_path, &self.config_path).map_err(|e| format!("commit config: {e}"))?;
-        Ok(())
+        atomic_write_0600(&self.config_path, json.as_bytes())
     }
+}
+
+fn atomic_write_0600(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create config dir: {e}"))?;
+    }
+    let tmp_name = format!(
+        "{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config")
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, bytes).map_err(|e| format!("write temp file: {e}"))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perm = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(&tmp_path, perm).map_err(|e| format!("chmod file: {e}"))?;
+    }
+
+    fs::rename(&tmp_path, path).map_err(|e| format!("commit file: {e}"))?;
+    Ok(())
 }
 
 impl PlatformCapabilities for DesktopPlatform {
@@ -315,16 +312,18 @@ impl PlatformCapabilities for DesktopPlatform {
 
     fn load_settings(&self) -> UiSettings {
         let mut cfg = self.load_desktop_config();
-        if self.use_keyring {
-            if let Some(arl) = self.keyring_get_arl() {
-                cfg.arl = Some(arl);
-            } else if let Some(legacy_arl) = cfg.arl.clone().filter(|s| !s.trim().is_empty()) {
-                // Migrate legacy plaintext ARL from config.json into the OS keychain.
-                if self.keyring_set_arl(&legacy_arl).is_ok() {
-                    let mut scrubbed = cfg.clone();
-                    scrubbed.arl = None;
-                    let _ = self.save_desktop_config(&scrubbed);
-                }
+        if let Ok(env_arl) = std::env::var("DEEZER_ARL")
+            && !env_arl.trim().is_empty()
+        {
+            cfg.arl = Some(env_arl.trim().to_string());
+        } else if let Some(file_arl) = self.read_arl_file() {
+            cfg.arl = Some(file_arl);
+        } else if let Some(legacy_arl) = cfg.arl.clone().filter(|s| !s.trim().is_empty()) {
+            // Migrate legacy ARL from config.json into dedicated 0600 arl.txt.
+            if self.save_arl_file(Some(&legacy_arl)).is_ok() {
+                let mut scrubbed = cfg.clone();
+                scrubbed.arl = None;
+                let _ = self.save_desktop_config(&scrubbed);
             }
         }
         cfg.to_ui_settings(&self.download_dir)
@@ -333,20 +332,8 @@ impl PlatformCapabilities for DesktopPlatform {
     fn save_settings(&self, settings: &UiSettings) -> Result<(), String> {
         let mut cfg = self.load_desktop_config();
         cfg.update_from_ui(settings);
-        if self.use_keyring {
-            match settings.arl.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(arl) => match self.keyring_set_arl(arl) {
-                    Ok(()) => cfg.arl = None,
-                    Err(err) => {
-                        tracing::warn!(error = %err, "OS keychain unavailable; falling back to 0600 config.json");
-                    }
-                },
-                None => {
-                    self.keyring_delete_arl();
-                    cfg.arl = None;
-                }
-            }
-        }
+        self.save_arl_file(settings.arl.as_deref())?;
+        cfg.arl = None;
         self.save_desktop_config(&cfg)
     }
 }
@@ -475,7 +462,34 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
+            let arl_mode = fs::metadata(dir.join("arl.txt"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(arl_mode, 0o600);
         }
+
+        // config.json itself must not contain the ARL token.
+        let cfg_raw = fs::read_to_string(&cfg_path).unwrap();
+        assert!(!cfg_raw.contains("secret_arl_token"));
+
+        // Logout (arl = None) removes arl.txt cleanly.
+        settings.arl = None;
+        plat.save_settings(&settings).expect("logout save");
+        assert!(!dir.join("arl.txt").exists());
+        assert!(plat.load_settings().arl.is_none());
+
+        // Legacy config.json containing `arl` migrates to arl.txt and scrubs config.json.
+        let legacy_cfg = DesktopConfig {
+            arl: Some("legacy_arl_99".to_string()),
+            ..Default::default()
+        };
+        plat.save_desktop_config(&legacy_cfg).unwrap();
+        let migrated = plat.load_settings();
+        assert_eq!(migrated.arl.as_deref(), Some("legacy_arl_99"));
+        assert_eq!(fs::read_to_string(dir.join("arl.txt")).unwrap(), "legacy_arl_99");
+        assert!(!fs::read_to_string(&cfg_path).unwrap().contains("legacy_arl_99"));
 
         // Corrupt JSON recovers safely to defaults instead of panicking.
         fs::write(&cfg_path, "{broken json").unwrap();

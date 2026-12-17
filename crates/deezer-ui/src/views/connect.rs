@@ -39,7 +39,8 @@ pub fn render_connect_picker(
         .top(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
-        .bottom(px(76.0))
+        .bottom(px(0.0))
+        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.65))
         .flex()
         .items_center()
         .justify_center()
@@ -57,7 +58,13 @@ pub fn render_connect_picker(
                 .p(px(20.0))
                 .rounded(px(14.0))
                 .bg(theme.bg_chrome)
-                .shadow_lg()
+                .shadow(vec![gpui::BoxShadow {
+                    color: gpui::hsla(0.0, 0.0, 0.0, 0.55),
+                    offset: gpui::point(px(0.0), px(16.0)),
+                    blur_radius: px(40.0),
+                    spread_radius: px(4.0),
+                    inset: false,
+                }])
                 .flex()
                 .flex_col()
                 .gap(px(14.0))

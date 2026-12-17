@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::client::DeezerClient;
 use crate::error::{DeezerError, Result};
@@ -55,7 +55,7 @@ pub const QUERY_HOME_DYNAMIC_PAGE: &str = "fragment HomeItemFields on Horizontal
 pub const QUERY_HOME_FALLBACK: &str = "query HomeFallbackFeed { me { madeForMe(first: 12) { edges { node { __typename ... on SmartTracklist { id title subTitle cover { id urls(pictureRequest: { width: 250, height: 250 }) } mosaicCover { id urls(pictureRequest: { width: 250, height: 250 }) } } ... on Flow { id title subTitle cover { id urls(pictureRequest: { width: 250, height: 250 }) } } } } } recommendations { artistPlaylists(first: 12) { edges { node { id title estimatedTracksCount fansCount owner { id name } picture { id urls(pictureRequest: { width: 250, height: 250 }) } } } } newReleases(first: 12) { edges { node { id displayTitle contributorNames releaseDate isExplicit tracksCount cover { id urls(pictureRequest: { width: 250, height: 250 }) } } } } playlists(first: 12) { edges { node { id title estimatedTracksCount fansCount owner { id name } picture { id urls(pictureRequest: { width: 250, height: 250 }) } } } } artists(first: 12) { edges { node { id name fansCount picture { id urls(pictureRequest: { width: 250, height: 250 }) } } } } } } }";
 
 /// Fetch track IDs for a `SmartTracklist` (e.g. "My top November", "Electro Pop").
-pub const QUERY_SMART_TRACKLIST_TRACKS: &str = "query SmartTracklistTracks($id: ID!) { smartTracklist(smartTracklistId: $id) { id rawTracks { id } } }";
+pub const QUERY_SMART_TRACKLIST_TRACKS: &str = "query SmartTracklistTracks($id: String!) { smartTracklist(smartTracklistId: $id) { id title rawTracks { id } } }";
 
 #[derive(Debug, Default)]
 struct CachedJwt {
@@ -362,14 +362,18 @@ impl DeezerPipeQueueBackend {
     /// tries `dynamicPage(uri: "home")` first, falling back to `me.madeForMe`
     /// + `me.recommendations` if `dynamicPage` returns empty or errors.
     pub async fn fetch_home_feed(&self) -> Result<Vec<HomeSection>> {
-        if let Ok(val) = self
+        match self
             .execute_graphql("HomeDynamicPage", QUERY_HOME_DYNAMIC_PAGE, json!({}))
             .await
         {
-            let sections = parse_dynamic_page_sections(&val);
-            if !sections.is_empty() {
-                return Ok(sections);
+            Ok(val) => {
+                let sections = parse_dynamic_page_sections(&val);
+                if !sections.is_empty() {
+                    return Ok(sections);
+                }
+                warn!("dynamicPage(home) returned no sections; using madeForMe fallback");
             }
+            Err(e) => warn!(error = %e, "dynamicPage(home) failed; using madeForMe fallback"),
         }
 
         let val = self
@@ -631,11 +635,11 @@ fn parse_home_feed_item(node: &Value) -> Option<HomeFeedItem> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let (cover_url, _) = pipe_picture_url(node.get("cover"), "cover");
-            let artwork_url = if !cover_url.is_empty() {
-                cover_url
+            let (mosaic_url, _) = pipe_picture_url(node.get("mosaicCover"), "cover");
+            let artwork_url = if !mosaic_url.is_empty() {
+                mosaic_url
             } else {
-                pipe_picture_url(node.get("mosaicCover"), "cover").0
+                pipe_picture_url(node.get("cover"), "cover").0
             };
             Some(HomeFeedItem::SmartTracklist {
                 id,

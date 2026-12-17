@@ -431,6 +431,199 @@ pub fn render_playlist_detail(
         .into_any_element()
 }
 
+/// Render a read-only `SmartTracklist` detail page (Home "Made for you, every
+/// day" cards such as *My top November* / *Electro Pop*).
+pub fn render_smart_tracklist_detail(
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+    on_focus_filter: impl Fn(&mut RootView, &mut Context<RootView>) + Clone + 'static,
+) -> AnyElement {
+    let (detail, loading, filter, sort) = {
+        let s = store.read(cx);
+        (
+            s.model.detail_smart_tracklist.clone(),
+            s.model.detail_loading,
+            s.model.detail_filter.clone(),
+            s.model.smarttracklist_sort,
+        )
+    };
+
+    let Some((meta, tracks)) = detail else {
+        return div()
+            .p(px(28.0))
+            .text_size(px(14.0))
+            .text_color(theme.text_secondary)
+            .child(if loading {
+                "Loading smart tracklist..."
+            } else {
+                "Smart tracklist not found."
+            })
+            .into_any_element();
+    };
+
+    let track_count = if tracks.is_empty() {
+        meta.track_count as usize
+    } else {
+        tracks.len()
+    };
+    let total_ms: u64 = if tracks.is_empty() {
+        meta.duration_ms
+    } else {
+        tracks.iter().map(|t| t.duration_ms).sum()
+    };
+    let meta_line = format!(
+        "{} {} · {}",
+        track_count,
+        if track_count == 1 { "track" } else { "tracks" },
+        format_duration_ms(total_ms)
+    );
+    let hero_artwork = if !meta.artwork_url.is_empty() {
+        meta.artwork_url.clone()
+    } else {
+        tracks
+            .first()
+            .map(|t| t.artwork_url.clone())
+            .unwrap_or_default()
+    };
+    let displayed = apply_track_sort_and_filter(&tracks, &filter, sort);
+    let play_tracks = Arc::clone(&displayed);
+    let download_tracks = tracks.as_ref().clone();
+    let title = meta.title.clone();
+    let title_dl = meta.title.clone();
+    let store_play = store.clone();
+    let store_dl = store.clone();
+
+    div()
+        .w_full()
+        .h_full()
+        .p(px(24.0))
+        .flex()
+        .flex_col()
+        .gap(px(18.0))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_end()
+                .gap(px(24.0))
+                .child(cover_box(
+                    &hero_artwork,
+                    168.0,
+                    10.0,
+                    &meta.title,
+                    theme,
+                    store,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .font_family(theme.font_display)
+                                .text_size(px(34.0))
+                                .text_color(theme.text_primary)
+                                .truncate()
+                                .child(meta.title.clone()),
+                        )
+                        .when(!meta.subtitle.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .text_color(theme.text_secondary)
+                                    .child(meta.subtitle.clone()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_secondary)
+                                .child(meta_line),
+                        )
+                        .when(!meta.label.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(999.0))
+                                    .bg(theme.bg_surface)
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text_secondary)
+                                    .child(meta.label.clone()),
+                            )
+                        })
+                        .when(!meta.description.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_secondary)
+                                    .child(meta.description.clone()),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            accent_play_circle("stl-play-all", 44.0, false, theme).on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    let list = play_tracks.as_ref().clone();
+                                    let label = title.clone();
+                                    store_play.update(cx, |s, cx| s.play_tracks(list, 0, label, cx));
+                                },
+                            ),
+                        )
+                        .child(
+                            pill_button_icon(
+                                "stl-dl-all",
+                                IconName::Download,
+                                "Download MP3 320",
+                                false,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let list = download_tracks.clone();
+                                store_dl.update(cx, |s, cx| {
+                                    s.download_smart_tracklist(list, cx);
+                                });
+                            }),
+                        ),
+                )
+                .child(inline_filter_box(&filter, theme, cx, on_focus_filter)),
+        )
+        .child(render_track_table(
+            &format!("stl-{}", meta.id),
+            TrackListScope::SmartTracklist,
+            sort,
+            TrackColumns::standard(),
+            displayed,
+            &title_dl,
+            loading,
+            None,
+            theme,
+            store,
+            cx,
+        ))
+        .into_any_element()
+}
+
 /// Render `FavouriteTracksView` (matches `Screenshot 2026-12-16 at 15.03.01.png` with purple heart hero).
 pub fn render_favorites_detail(
     theme: &ThemeTokens,

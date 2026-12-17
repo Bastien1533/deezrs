@@ -187,7 +187,7 @@ fn dispatch(st: &MockLibState, req: &HttpReq) -> (Option<&'static str>, Value) {
                                                             "title": "My top November",
                                                             "subTitle": "Featuring Daft Punk",
                                                             "cover": { "id": "s1", "urls": ["https://cdn.example/nov.jpg"] },
-                                                            "mosaicCover": { "id": "", "urls": [] }
+                                                            "mosaicCover": { "id": "sm1", "urls": ["https://cdn.example/nov-mosaic.jpg"] }
                                                         }
                                                     }]
                                                 }
@@ -215,7 +215,7 @@ fn dispatch(st: &MockLibState, req: &HttpReq) -> (Option<&'static str>, Value) {
                                         "title": "Electro Pop",
                                         "subTitle": "Daily mix",
                                         "cover": { "id": "sfb", "urls": ["https://cdn.example/epop.jpg"] },
-                                        "mosaicCover": { "id": "", "urls": [] }
+                                        "mosaicCover": { "id": "sfbm", "urls": ["https://cdn.example/epop-mosaic.jpg"] }
                                     }
                                 }]
                             },
@@ -244,12 +244,22 @@ fn dispatch(st: &MockLibState, req: &HttpReq) -> (Option<&'static str>, Value) {
             );
         }
         if op == "SmartTracklistTracks" {
+            let id = body
+                .get("variables")
+                .and_then(|v| v.get("id"))
+                .and_then(Value::as_str);
+            assert_eq!(
+                id,
+                Some("stl-nov"),
+                "SmartTracklistTracks must send smartTracklistId as a String"
+            );
             return (
                 None,
                 json!({
                     "data": {
                         "smartTracklist": {
                             "id": "stl-nov",
+                            "title": "My top November",
                             "rawTracks": [{ "id": "111" }, { "id": "222" }]
                         }
                     }
@@ -625,6 +635,94 @@ fn dispatch(st: &MockLibState, req: &HttpReq) -> (Option<&'static str>, Value) {
             *st.last_update_order_songs.lock().unwrap() = songs;
             (None, json!({ "error": [], "results": true }))
         }
+        "deezer.pageSmartTracklist" => {
+            assert_eq!(
+                body.get("smarttracklist_id").and_then(Value::as_str),
+                Some("inspired-by-1")
+            );
+            assert_eq!(body.get("lang").and_then(Value::as_str), Some("en"));
+            (
+                None,
+                json!({
+                    "error": [],
+                    "results": {
+                        "DATA": {
+                            "SMARTTRACKLIST_ID": "inspired-by-1",
+                            "TITLE": "Electro Pop",
+                            "SUBTITLE": "Featuring Daft Punk",
+                            "DESCRIPTION": "Daily mix",
+                            "LABEL": "TODAY",
+                            "DURATION": 420,
+                            "NB_SONG": 2,
+                            "COVER": { "MD5": "abc123-dup-def456-gh789", "TYPE": "artist" },
+                            "PICTURES": [
+                                { "MD5": "pic111", "TYPE": "artist" },
+                                { "MD5": "pic222", "TYPE": "artist" },
+                                { "MD5": "pic333", "TYPE": "artist" },
+                                { "MD5": "pic444", "TYPE": "artist" }
+                            ]
+                        },
+                        "SONGS": {
+                            "count": 2,
+                            "total": 2,
+                            "data": [
+                                {
+                                    "SNG_ID": "555",
+                                    "SNG_TITLE": "Smart Track 555",
+                                    "ART_ID": "27",
+                                    "ART_NAME": "Daft Punk",
+                                    "DURATION": "210"
+                                },
+                                {
+                                    "SNG_ID": "666",
+                                    "SNG_TITLE": "Smart Track 666",
+                                    "ART_ID": "27",
+                                    "ART_NAME": "Daft Punk",
+                                    "DURATION": "210"
+                                }
+                            ]
+                        }
+                    }
+                }),
+            )
+        }
+        "radio.getUserRadio" => {
+            assert_eq!(
+                body.get("user_id").and_then(Value::as_str),
+                Some("777"),
+                "radio.getUserRadio must send the logged-in user id"
+            );
+            let configured = body.get("config_id").and_then(Value::as_str);
+            let (first, second) = if configured == Some("happy") {
+                ("333", "444")
+            } else {
+                ("111", "222")
+            };
+            (
+                None,
+                json!({
+                    "error": [],
+                    "results": {
+                        "data": [
+                            {
+                                "SNG_ID": first,
+                                "SNG_TITLE": format!("Flow Track {first}"),
+                                "ART_ID": "27",
+                                "ART_NAME": "Daft Punk",
+                                "DURATION": "210"
+                            },
+                            {
+                                "SNG_ID": second,
+                                "SNG_TITLE": format!("Flow Track {second}"),
+                                "ART_ID": "27",
+                                "ART_NAME": "Daft Punk",
+                                "DURATION": "210"
+                            }
+                        ]
+                    }
+                }),
+            )
+        }
         "song.getListData" => {
             let ids = body
                 .get("sng_ids")
@@ -913,7 +1011,10 @@ async fn pipe_recently_played_parses_albums_playlists_artists_podcasts_and_flow(
     assert_eq!(dyn_sections[1].title, "Made for you, every day");
     assert!(matches!(
         &dyn_sections[1].items[0],
-        HomeFeedItem::SmartTracklist { id, title, .. } if id == "stl-nov" && title == "My top November"
+        HomeFeedItem::SmartTracklist { id, title, artwork_url, .. }
+            if id == "stl-nov"
+                && title == "My top November"
+                && artwork_url == "https://cdn.example/nov-mosaic.jpg"
     ));
 
     // Fallback to madeForMe + recommendations when dynamicPage is empty
@@ -921,6 +1022,11 @@ async fn pipe_recently_played_parses_albums_playlists_artists_podcasts_and_flow(
     let fb_sections = pipe.fetch_home_feed().await.expect("fallback home feed");
     assert_eq!(fb_sections.len(), 2);
     assert_eq!(fb_sections[0].title, "Made for you, every day");
+    assert!(matches!(
+        &fb_sections[0].items[0],
+        HomeFeedItem::SmartTracklist { id, artwork_url, .. }
+            if id == "stl-fb" && artwork_url == "https://cdn.example/epop-mosaic.jpg"
+    ));
     assert_eq!(fb_sections[1].title, "New releases for you");
 
     // SmartTracklist hydration
@@ -931,4 +1037,35 @@ async fn pipe_recently_played_parses_albums_playlists_artists_podcasts_and_flow(
     assert_eq!(stl_tracks.len(), 2);
     assert_eq!(stl_tracks[0].id, "111");
     assert_eq!(stl_tracks[1].id, "222");
+
+    // SmartTracklist detail via GW deezer.pageSmartTracklist
+    let (meta, stl_gw_tracks) = client
+        .smart_tracklist("inspired-by-1", "en")
+        .await
+        .expect("smart tracklist detail");
+    assert_eq!(meta.id, "inspired-by-1");
+    assert_eq!(meta.title, "Electro Pop");
+    assert_eq!(meta.subtitle, "Featuring Daft Punk");
+    assert_eq!(meta.description, "Daily mix");
+    assert_eq!(meta.label, "TODAY");
+    assert_eq!(meta.track_count, 2);
+    assert_eq!(meta.duration_ms, 420_000);
+    assert_eq!(
+        meta.artwork_url,
+        "https://e-cdns-images.dzcdn.net/images/artist/pic111-pic222-pic333-pic444/500x500-000000-80-0-0.jpg"
+    );
+    assert_eq!(meta.artwork_md5, "pic111-pic222-pic333-pic444");
+    let gw_ids: Vec<&str> = stl_gw_tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(gw_ids, ["555", "666"]);
+    assert_eq!(stl_gw_tracks[0].name, "Smart Track 555");
+
+    // Flow moods use GW radio.getUserRadio with config_id, generic Flow has none
+    let happy = client.flow_config("happy").await.expect("happy flow config");
+    assert_eq!(happy.len(), 2);
+    assert_eq!(happy[0].id, "333");
+    assert_eq!(happy[0].name, "Flow Track 333");
+    let generic = client.flow_config("").await.expect("default flow");
+    assert_eq!(generic[0].id, "111");
+    let generic_zero = client.flow_config("0").await.expect("zero flow");
+    assert_eq!(generic_zero[1].id, "222");
 }

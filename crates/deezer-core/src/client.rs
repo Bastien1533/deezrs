@@ -22,7 +22,7 @@ use crate::error::{DeezerError, Result};
 use crate::models::{
     Account, Album, Artist, ArtistInfo, ArtistPage, AudioQuality, Chart, Episode, FileSizes,
     LyricLine, Lyrics, MediaFormat, Playlist, Podcast, PrepareStreamOptions, Profile,
-    SearchResults, StreamPlan, Track, build_format_chain, cover_url_from_md5,
+    SearchResults, SmartTracklist, StreamPlan, Track, build_format_chain, cover_url_from_md5,
     picture_url_from_md5, track_id_of, year_from_date,
 };
 
@@ -740,6 +740,162 @@ impl DeezerClient {
             .gw("radio.getUserRadio", &json!({ "user_id": self.user_id() }))
             .await?;
         Ok(parse_gw_track_list(&v))
+    }
+
+    /// Track batch for a `FlowConfig` mood/genre mix (`radio.getUserRadio`
+    /// with `config_id`, e.g. `"happy"`, `"chill"`, `"discovery"`).
+    pub async fn flow_config(&self, config_id: &str) -> Result<Vec<Track>> {
+        if !self.is_logged_in() {
+            return Err(DeezerError::NotLoggedIn);
+        }
+        let cid = config_id.trim();
+        if cid.is_empty() || cid == "0" {
+            return self.flow().await;
+        }
+        let v = self
+            .gw(
+                "radio.getUserRadio",
+                &json!({ "config_id": cid, "user_id": self.user_id() }),
+            )
+            .await?;
+        Ok(parse_gw_track_list(&v))
+    }
+
+    /// Load a `SmartTracklist` page via GW `deezer.pageSmartTracklist`:
+    /// metadata from `results.DATA` and ordered tracks from `results.SONGS.data`.
+    pub async fn smart_tracklist(
+        &self,
+        id: &str,
+        lang: &str,
+    ) -> Result<(SmartTracklist, Vec<Track>)> {
+        if !self.is_logged_in() {
+            return Err(DeezerError::NotLoggedIn);
+        }
+        let sid = id.trim();
+        if sid.is_empty() {
+            return Err(DeezerError::GwApi {
+                method: "deezer.pageSmartTracklist".to_string(),
+                detail: "missing smart tracklist id".to_string(),
+            });
+        }
+        let lang = if lang.trim().is_empty() {
+            "en"
+        } else {
+            lang.trim()
+        };
+        let v = self
+            .gw(
+                "deezer.pageSmartTracklist",
+                &json!({ "smarttracklist_id": sid, "lang": lang }),
+            )
+            .await?;
+        let data = v
+            .pointer("/results/DATA")
+            .filter(|d| d.is_object())
+            .ok_or_else(|| DeezerError::GwApi {
+                method: "deezer.pageSmartTracklist".to_string(),
+                detail: format!("smart tracklist \"{sid}\" not found or expired"),
+            })?;
+        let s = |key: &str| {
+            data.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let title = {
+            let t = s("TITLE");
+            if t.is_empty() { s("AUTO_GENERATED_TITLE") } else { t }
+        };
+        let duration_secs = data.get("DURATION").and_then(Value::as_u64).unwrap_or(0);
+        let cover_md5 = data
+            .pointer("/COVER/MD5")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let cover_type = data
+            .pointer("/COVER/TYPE")
+            .and_then(Value::as_str)
+            .unwrap_or("cover");
+        // GW `PICTURES` holds the 4 artist/cover MD5s that make up the SmartTracklist
+        // mosaic collage; joining them with `-` reproduces Deezer's `mosaicCover` CDN
+        // URL. Using a single MD5 or `COVER.MD5` directly resolves to a mostly blank
+        // placeholder image on the CDN.
+        let pictures: Vec<(String, String)> = data
+            .get("PICTURES")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|pic| {
+                        let md5 = pic
+                            .get("MD5")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if md5.is_empty() {
+                            return None;
+                        }
+                        let kind = pic
+                            .get("TYPE")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        Some((kind, md5))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (artwork_kind, artwork_md5) = if !pictures.is_empty() {
+            let kind = pictures
+                .iter()
+                .map(|(kind, _)| kind.as_str())
+                .find(|kind| !kind.is_empty())
+                .unwrap_or(cover_type);
+            let composite = pictures
+                .iter()
+                .map(|(_, md5)| md5.as_str())
+                .collect::<Vec<_>>()
+                .join("-");
+            (kind.to_string(), composite)
+        } else {
+            (cover_type.to_string(), cover_md5)
+        };
+        let artwork_url = picture_url_from_md5(&artwork_kind, &artwork_md5, 500);
+        let tracks: Vec<Track> = v
+            .pointer("/results/SONGS/data")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(parse_gw_track)
+                    .filter(|t| !t.id.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let track_count = data
+            .get("NB_SONG")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32)
+            .unwrap_or(tracks.len() as u32);
+        let duration_ms = if duration_secs > 0 {
+            duration_secs.saturating_mul(1000)
+        } else {
+            tracks.iter().map(|t| t.duration_ms).sum()
+        };
+        let meta = SmartTracklist {
+            id: sid.to_string(),
+            title,
+            subtitle: s("SUBTITLE"),
+            description: s("DESCRIPTION"),
+            label: s("LABEL"),
+            track_count,
+            duration_ms,
+            artwork_url,
+            artwork_md5,
+        };
+        Ok((meta, tracks))
     }
 
     /// Song radio mix seeded from a track (`song.getSearchTrackMix`).

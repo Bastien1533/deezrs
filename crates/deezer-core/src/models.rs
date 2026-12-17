@@ -523,6 +523,26 @@ impl Playlist {
     }
 }
 
+/// SmartTracklist summary (`deezer.pageSmartTracklist`, e.g. "My top November",
+/// "Electro Pop"). SmartTracklists are read-only, server-generated mixes rather
+/// than user playlists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartTracklist {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub label: String,
+    pub track_count: u32,
+    pub duration_ms: u64,
+    pub artwork_url: String,
+    #[serde(default)]
+    pub artwork_md5: String,
+}
+
 /// Public REST `/chart` response.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Chart {

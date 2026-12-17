@@ -22,15 +22,15 @@ use crate::theme::{ThemeTokens, explicit_badge};
 use crate::views::RootView;
 use crate::views::components::{album_card, artist_circle_card, cover_box, icon_button, pill_button};
 
-const FLOW_MOODS: &[(&str, &str, u32)] = &[
-    ("Discovery", "✦", 0xF43F5E),
-    ("Happy", "☺", 0xFACC15),
-    ("Workout", "⚡", 0xF97316),
-    ("Chill", "🌴", 0xD946EF),
-    ("Party", "🎉", 0xEAB308),
-    ("Focus", "✿", 0x818CF8),
-    ("Sad", "☹", 0x38BDF8),
-    ("Love", "💘", 0xEC4899),
+const FLOW_MOODS: &[(&str, &str, &str, u32)] = &[
+    ("Discovery", "discovery", "✦", 0xF43F5E),
+    ("Happy", "happy", "☺", 0xFACC15),
+    ("Workout", "motivation", "⚡", 0xF97316),
+    ("Chill", "chill", "🌴", 0xD946EF),
+    ("Party", "party", "🎉", 0xEAB308),
+    ("Focus", "focus", "✿", 0x818CF8),
+    ("Sad", "melancholy", "☹", 0x38BDF8),
+    ("Love", "you_and_me", "💘", 0xEC4899),
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -397,9 +397,10 @@ pub fn render_home(
                                         .child("Flow"),
                                 ),
                         )
-                        .children(FLOW_MOODS.iter().enumerate().map(|(i, (name, glyph, color))| {
+                        .children(FLOW_MOODS.iter().enumerate().map(|(i, (name, config_id, glyph, color))| {
                             let s_mood = store.clone();
                             let mood_name = (*name).to_string();
+                            let mood_config = (*config_id).to_string();
                             div()
                                 .id(SharedString::from(format!("flow-mood-{i}")))
                                 .flex()
@@ -408,12 +409,13 @@ pub fn render_home(
                                 .gap(px(8.0))
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    let q = mood_name.clone();
+                                    let cfg = mood_config.clone();
+                                    let name = mood_name.clone();
                                     s_mood.update(cx, |s, cx| {
                                         if s.client.is_some() {
-                                            s.start_flow(cx);
+                                            s.play_flow_config(cfg, name, cx);
                                         } else {
-                                            s.submit_search(q, cx);
+                                            s.submit_search(name, cx);
                                         }
                                     });
                                 })
@@ -775,6 +777,8 @@ fn render_home_feed_card(
         } => {
             let sid = id.clone();
             let stitle = title.clone();
+            let ssubtitle = subtitle.clone();
+            let sartwork = artwork_url.clone();
             let s_play = store.clone();
             div()
                 .id(SharedString::from(format!("hf-stl-{key}-{id}")))
@@ -787,7 +791,9 @@ fn render_home_feed_card(
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     let i = sid.clone();
                     let t = stitle.clone();
-                    s_play.update(cx, |s, cx| s.play_smart_tracklist(i, t, cx));
+                    let sub = ssubtitle.clone();
+                    let art = sartwork.clone();
+                    s_play.update(cx, |s, cx| s.open_smart_tracklist(i, t, sub, art, cx));
                 })
                 .child(cover_box(
                     artwork_url,
@@ -1027,6 +1033,8 @@ fn render_recently_played_card(
             artwork_url,
         } => {
             let s_flow = store.clone();
+            let flow_id = id.clone();
+            let flow_title = title.clone();
             let cover = if !artwork_url.is_empty() {
                 cover_box(artwork_url, 172.0, 8.0, title, theme, store, cx)
             } else {
@@ -1056,7 +1064,9 @@ fn render_recently_played_card(
                 .gap(px(5.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    s_flow.update(cx, |s, cx| s.start_flow(cx));
+                    let id = flow_id.clone();
+                    let title = flow_title.clone();
+                    s_flow.update(cx, |s, cx| s.play_flow_config(id, title, cx));
                 })
                 .child(cover)
                 .child(

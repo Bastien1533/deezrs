@@ -19,3 +19,4 @@ Callers distinguish failure classes without string matching:
   - Never requests tiers the account isn't entitled to (Free accounts request `MP3_128`/`MP3_64`/`MP3_MISC`).
   - With `bitrate_fallback = false`, returns `PreferredBitrateNotFound` if the requested tier is absent.
 - **Helpers:** `replay_gain_string(gain_db)` (`-(gain + 18.4)` formatted to 2 decimals + `" dB"`), `track_id_of(uri)`, `cover_url_from_md5(md5, size)`, `upgrade_artwork_url(url, size)`, `Lyrics::to_lrc()`.
+- **Playback containers:** `Playlist` (user/library), `SmartTracklist` (read-only server-generated mix metadata from `deezer.pageSmartTracklist`; artwork built from the 4-MD5 `PICTURES` mosaic so thumbnails are not blank placeholders), `PlayContext` (`ctxt.t`/`ctxt.id` for `gw log.listen`).

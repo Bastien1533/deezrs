@@ -26,7 +26,7 @@ use deezer_core::live_ws::{LiveEvent, LiveWsHandle};
 use deezer_core::models::{
     Account, Album, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, HomeSection,
     Lyrics, MediaFormat, PlayContext, Playlist, Podcast, PrepareStreamOptions, RecentlyPlayedItem,
-    SearchResults, Track,
+    SearchResults, SmartTracklist, Track,
 };
 use deezer_core::pipe::DeezerPipeQueueBackend;
 use deezer_core::queue::{PlayQueue, RepeatMode};
@@ -60,6 +60,7 @@ pub enum Route {
     Downloads,
     AlbumDetail(String),
     PlaylistDetail(String),
+    SmartTracklistDetail(String),
     ArtistDetail(String),
     Settings,
 }
@@ -173,6 +174,7 @@ pub enum DownloadsTab {
 pub enum TrackListScope {
     Album,
     Playlist,
+    SmartTracklist,
     Favorites,
     Artist,
     Search,
@@ -591,6 +593,9 @@ pub struct AppModel {
     pub flow_tracks: Vec<Track>,
     pub flow_active: bool,
     pub flow_refetching: bool,
+    /// Active `FlowConfig` id (e.g. `"happy"`, `"chill"`) when a Flow mood is playing;
+    /// `None` for generic Flow.
+    pub flow_config_id: Option<String>,
     pub mixes_inspired_by: Vec<Track>,
     pub mixes_refreshing: bool,
     pub mixes_refresh_offset: usize,
@@ -616,11 +621,13 @@ pub struct AppModel {
 
     pub detail_album: Option<(Album, Arc<Vec<Track>>)>,
     pub detail_playlist: Option<(Playlist, Arc<Vec<Track>>)>,
+    pub detail_smart_tracklist: Option<(SmartTracklist, Arc<Vec<Track>>)>,
     pub detail_artist: Option<ArtistPage>,
     pub detail_filter: String,
     pub detail_loading: bool,
     pub album_sort: TrackSort,
     pub playlist_sort: TrackSort,
+    pub smarttracklist_sort: TrackSort,
     pub favorites_sort: TrackSort,
     pub artist_sort: TrackSort,
     pub search_sort: TrackSort,
@@ -699,6 +706,7 @@ impl AppModel {
             flow_tracks: Vec::new(),
             flow_active: false,
             flow_refetching: false,
+            flow_config_id: None,
             mixes_inspired_by: Vec::new(),
             mixes_refreshing: false,
             mixes_refresh_offset: 0,
@@ -722,11 +730,13 @@ impl AppModel {
             search_loading: false,
             detail_album: None,
             detail_playlist: None,
+            detail_smart_tracklist: None,
             detail_artist: None,
             detail_filter: String::new(),
             detail_loading: false,
             album_sort: TrackSort::default(),
             playlist_sort: TrackSort::default(),
+            smarttracklist_sort: TrackSort::default(),
             favorites_sort: TrackSort::default(),
             artist_sort: TrackSort::default(),
             search_sort: TrackSort::default(),
@@ -997,6 +1007,7 @@ impl AppModel {
         match scope {
             TrackListScope::Album => self.album_sort,
             TrackListScope::Playlist => self.playlist_sort,
+            TrackListScope::SmartTracklist => self.smarttracklist_sort,
             TrackListScope::Favorites => self.favorites_sort,
             TrackListScope::Artist => self.artist_sort,
             TrackListScope::Search => self.search_sort,
@@ -1007,6 +1018,7 @@ impl AppModel {
         match scope {
             TrackListScope::Album => self.album_sort.toggle_key(key),
             TrackListScope::Playlist => self.playlist_sort.toggle_key(key),
+            TrackListScope::SmartTracklist => self.smarttracklist_sort.toggle_key(key),
             TrackListScope::Favorites => self.favorites_sort.toggle_key(key),
             TrackListScope::Artist => self.artist_sort.toggle_key(key),
             TrackListScope::Search => self.search_sort.toggle_key(key),
@@ -1869,6 +1881,7 @@ impl AppStore {
         self.model.flow_tracks.clear();
         self.model.flow_active = false;
         self.model.flow_refetching = false;
+        self.model.flow_config_id = None;
         self.model.mixes_inspired_by.clear();
         self.model.mixes_refreshing = false;
         self.model.mixes_refresh_offset = 0;
@@ -2133,6 +2146,86 @@ impl AppStore {
         .detach();
     }
 
+    /// Navigate to the read-only `SmartTracklist` detail page and load it through
+    /// GW `deezer.pageSmartTracklist` (optimistically showing the Home card metadata).
+    pub fn open_smart_tracklist(
+        &mut self,
+        smart_id: String,
+        title: String,
+        subtitle: String,
+        artwork_url: String,
+        cx: &mut Context<Self>,
+    ) {
+        let display_title = if title.trim().is_empty() {
+            "Made for you".to_string()
+        } else {
+            title.clone()
+        };
+        let optimistic = SmartTracklist {
+            id: smart_id.clone(),
+            title: display_title.clone(),
+            subtitle: subtitle.clone(),
+            artwork_url: artwork_url.clone(),
+            ..Default::default()
+        };
+        self.model.detail_smart_tracklist = Some((optimistic, Arc::new(Vec::new())));
+        self.model.detail_filter.clear();
+        self.model.smarttracklist_sort = TrackSort::default();
+        self.model.detail_loading = true;
+        self.navigate(Route::SmartTracklistDetail(smart_id.clone()), cx);
+
+        let Some(client) = self.client.clone() else {
+            self.model.detail_loading = false;
+            self.model.status_banner =
+                Some("Sign in to open personalized smart tracklists.".to_string());
+            cx.notify();
+            return;
+        };
+        let handle = self.tokio.clone();
+        let sid = smart_id.clone();
+        cx.spawn(async move |this, cx| {
+            let sid_task = sid.clone();
+            let res = handle
+                .spawn(async move { client.smart_tracklist(&sid_task, "en").await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                if !matches!(store.model.nav.current(), Route::SmartTracklistDetail(cur) if cur == &sid)
+                {
+                    return;
+                }
+                store.model.detail_loading = false;
+                match res {
+                    Ok(Ok((mut meta, tracks))) => {
+                        if meta.artwork_url.is_empty()
+                            && let Some((old, _)) = store.model.detail_smart_tracklist.as_ref()
+                        {
+                            meta.artwork_url = old.artwork_url.clone();
+                        }
+                        if meta.title.is_empty() {
+                            meta.title = display_title.clone();
+                        }
+                        if meta.subtitle.is_empty() && !subtitle.is_empty() {
+                            meta.subtitle = subtitle.clone();
+                        }
+                        store.model.detail_smart_tracklist =
+                            Some((meta, Arc::new(tracks)));
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!(error = %e, smart_id = %sid, "smart tracklist load failed");
+                        store.model.status_banner =
+                            Some(format!("Could not load \"{display_title}\": {e}"));
+                    }
+                    Err(e) => {
+                        store.model.status_banner =
+                            Some(format!("Could not load \"{display_title}\": {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn open_artist(&mut self, artist_id: String, cx: &mut Context<Self>) {
         self.model.detail_loading = true;
         self.model.artist_tab = ArtistTab::Discography;
@@ -2338,10 +2431,12 @@ impl AppStore {
         }
         self.play_tracks(tracks, 0, "Flow", cx);
         self.model.flow_active = true;
+        self.model.flow_config_id = None;
         self.maybe_refetch_flow(false, cx);
     }
 
     pub fn start_flow(&mut self, cx: &mut Context<Self>) {
+        self.model.flow_config_id = None;
         if !self.model.flow_tracks.is_empty() {
             let tracks = self.model.flow_tracks.clone();
             self.play_flow_batch(tracks, cx);
@@ -2384,8 +2479,16 @@ impl AppStore {
         }
 
         let handle = self.tokio.clone();
+        let active_config = self.model.flow_config_id.clone();
         cx.spawn(async move |this, cx| {
-            let res = handle.spawn(async move { client.flow().await }).await;
+            let res = handle
+                .spawn(async move {
+                    match active_config {
+                        Some(cid) => client.flow_config(&cid).await,
+                        None => client.flow().await,
+                    }
+                })
+                .await;
             let _ = this.update(cx, |store, cx| {
                 if !store.model.flow_active {
                     store.model.flow_refetching = false;
@@ -2469,28 +2572,53 @@ impl AppStore {
         .detach();
     }
 
-    pub fn play_smart_tracklist(&mut self, smart_id: String, title: String, cx: &mut Context<Self>) {
-        let Some(pipe) = self.pipe_backend.clone() else {
+    /// Play a `FlowConfig` mood/genre mix through GW `radio.getUserRadio` with
+    /// `config_id`; numeric ids (user ids) fall back to generic Flow.
+    pub fn play_flow_config(&mut self, config_id: String, title: String, cx: &mut Context<Self>) {
+        let cid = config_id.trim().to_string();
+        if cid.is_empty() || cid == "0" || cid.bytes().all(|b| b.is_ascii_digit()) {
             self.start_flow(cx);
             return;
+        }
+        let Some(client) = self.client.clone() else {
+            self.model.status_banner = Some("Sign in to play Flow moods.".to_string());
+            cx.notify();
+            return;
         };
+        let label = if title.trim().is_empty() {
+            "Flow".to_string()
+        } else {
+            title
+        };
+        let cid_task = cid.clone();
         let handle = self.tokio.clone();
         cx.spawn(async move |this, cx| {
             let res = handle
-                .spawn(async move { pipe.fetch_smart_tracklist_tracks(&smart_id).await })
+                .spawn(async move { client.flow_config(&cid_task).await })
                 .await;
-            let _ = this.update(cx, |store, cx| {
-                if let Ok(Ok(tracks)) = res
-                    && !tracks.is_empty()
-                {
-                    let label = if title.is_empty() {
-                        "Made for you".to_string()
-                    } else {
-                        title
-                    };
-                    store.play_tracks(tracks, 0, label, cx);
-                } else {
-                    store.start_flow(cx);
+            let _ = this.update(cx, |store, cx| match res {
+                Ok(Ok(tracks)) if !tracks.is_empty() => {
+                    store.play_tracks(tracks, 0, label.clone(), cx);
+                    store.model.flow_active = true;
+                    store.model.flow_config_id = Some(cid.clone());
+                    store.maybe_refetch_flow(false, cx);
+                    cx.notify();
+                }
+                Ok(Ok(_)) => {
+                    store.model.status_banner =
+                        Some(format!("\"{label}\" returned no tracks."));
+                    cx.notify();
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, config_id = %cid, "flow mood load failed");
+                    store.model.status_banner =
+                        Some(format!("Could not load Flow mood \"{label}\": {e}"));
+                    cx.notify();
+                }
+                Err(e) => {
+                    store.model.status_banner =
+                        Some(format!("Could not load Flow mood \"{label}\": {e}"));
+                    cx.notify();
                 }
             });
         })
@@ -4682,6 +4810,35 @@ impl AppStore {
         cx.spawn(async move |this, cx| {
             let res = handle
                 .spawn(async move { mgr.download_playlist(&playlist_id, &out_dir, None).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                if let Ok(Err(e)) = res {
+                    store.model.status_banner = Some(e.to_string());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Download every loaded track of a SmartTracklist (server-generated mixes
+    /// have no numeric playlist endpoint for `DownloadManager::download_playlist`).
+    pub fn download_smart_tracklist(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        let Some(mgr) = self.downloader.clone() else {
+            self.model.status_banner = Some("Login with a paid ARL to download tracks.".into());
+            cx.notify();
+            return;
+        };
+        if tracks.is_empty() {
+            self.model.status_banner = Some("This SmartTracklist has no tracks to download.".into());
+            cx.notify();
+            return;
+        }
+        let out_dir = self.model.settings.download_dir.clone();
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { mgr.download_tracks(tracks, &out_dir, None).await })
                 .await;
             let _ = this.update(cx, |store, cx| {
                 if let Ok(Err(e)) = res {

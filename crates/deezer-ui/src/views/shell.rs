@@ -322,6 +322,7 @@ impl Render for RootView {
             route,
             Route::AlbumDetail(_)
                 | Route::PlaylistDetail(_)
+                | Route::SmartTracklistDetail(_)
                 | Route::FavouriteTracks
                 | Route::Downloads
                 | Route::Playlists
@@ -650,6 +651,12 @@ fn render_route_body(
         Route::Downloads => downloads::render_downloads(active_input, theme, store, cx),
         Route::AlbumDetail(_) => detail::render_album_detail(theme, store, cx),
         Route::PlaylistDetail(_) => detail::render_playlist_detail(
+            theme,
+            store,
+            cx,
+            |view, cx| view.set_active_input(ActiveInput::DetailFilter, cx),
+        ),
+        Route::SmartTracklistDetail(_) => detail::render_smart_tracklist_detail(
             theme,
             store,
             cx,

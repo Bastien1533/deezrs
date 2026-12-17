@@ -13,8 +13,45 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  test:
+    name: Test & Clippy (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libasound2-dev \
+            libdbus-1-dev \
+            libfontconfig1-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
   build-macos:
     name: macOS (.dmg)
+    needs: test
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +87,7 @@ jobs:
 
   build-linux:
     name: Linux (.deb)
+    needs: test
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -95,6 +133,7 @@ jobs:
 
   build-windows:
     name: Windows (.exe)
+    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

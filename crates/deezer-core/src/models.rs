@@ -535,6 +535,8 @@ impl PlaylistStatus {
 pub struct Playlist {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub description: String,
     pub owner: String,
     #[serde(default)]
     pub owner_id: String,

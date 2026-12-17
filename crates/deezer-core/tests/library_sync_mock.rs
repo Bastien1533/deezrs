@@ -908,6 +908,7 @@ fn permutation_validator_and_library_diff_behave_deterministically() {
         playlists: vec![Playlist {
             id: "101".into(),
             name: "Mix".into(),
+            description: String::new(),
             owner: "Me".into(),
             owner_id: "777".into(),
             is_loved_track: false,

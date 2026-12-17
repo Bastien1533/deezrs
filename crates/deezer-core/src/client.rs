@@ -1778,7 +1778,7 @@ impl DeezerClient {
     }
 
     pub async fn create_playlist(&self, title: &str, track_ids: &[String]) -> Result<String> {
-        self.create_playlist_with_status(title, track_ids, crate::models::PlaylistStatus::Public)
+        self.create_playlist_with_details(title, "", track_ids, crate::models::PlaylistStatus::Public)
             .await
     }
 
@@ -1788,17 +1788,29 @@ impl DeezerClient {
         track_ids: &[String],
         status: crate::models::PlaylistStatus,
     ) -> Result<String> {
+        self.create_playlist_with_details(title, "", track_ids, status)
+            .await
+    }
+
+    pub async fn create_playlist_with_details(
+        &self,
+        title: &str,
+        description: &str,
+        track_ids: &[String],
+        status: crate::models::PlaylistStatus,
+    ) -> Result<String> {
         let title = title.trim();
         if title.is_empty() {
             return Err(DeezerError::InvalidInput("empty playlist title".to_string()));
         }
+        let description = description.trim();
         let songs: Vec<Value> = track_ids.iter().map(|id| json!([id, 0])).collect();
         let v = self
             .gw(
                 "playlist.create",
                 &json!({
                     "title": title,
-                    "description": "",
+                    "description": description,
                     "songs": songs,
                     "status": status.as_gw_code(),
                 }),
@@ -1815,8 +1827,13 @@ impl DeezerClient {
     }
 
     pub async fn rename_playlist(&self, playlist_id: &str, title: &str) -> Result<()> {
-        self.update_playlist(playlist_id, title, crate::models::PlaylistStatus::Public)
-            .await
+        self.update_playlist_with_description(
+            playlist_id,
+            title,
+            "",
+            crate::models::PlaylistStatus::Public,
+        )
+        .await
     }
 
     pub async fn update_playlist(
@@ -1825,16 +1842,29 @@ impl DeezerClient {
         title: &str,
         status: crate::models::PlaylistStatus,
     ) -> Result<()> {
+        self.update_playlist_with_description(playlist_id, title, "", status)
+            .await
+    }
+
+    pub async fn update_playlist_with_description(
+        &self,
+        playlist_id: &str,
+        title: &str,
+        description: &str,
+        status: crate::models::PlaylistStatus,
+    ) -> Result<()> {
         self.guard_editable_playlist_id(playlist_id)?;
         let title = title.trim();
         if title.is_empty() {
             return Err(DeezerError::InvalidInput("empty playlist title".to_string()));
         }
+        let description = description.trim();
         self.gw(
             "playlist.update",
             &json!({
                 "playlist_id": playlist_id,
                 "title": title,
+                "description": description,
                 "status": status.as_gw_code(),
             }),
         )
@@ -2923,6 +2953,7 @@ fn parse_gw_playlist(p: &Value, loved_tracks_id: &str) -> Playlist {
     Playlist {
         id,
         name: value_to_string(p.get("TITLE")),
+        description: value_to_string(p.get("DESCRIPTION")),
         owner: value_to_string(p.get("PARENT_USERNAME")),
         owner_id: value_to_string(p.get("PARENT_USER_ID")),
         is_loved_track,
@@ -2941,6 +2972,7 @@ fn parse_rest_playlist_list(v: Option<&Value>) -> Vec<Playlist> {
                 .map(|p| Playlist {
                     id: value_to_string(p.get("id")),
                     name: value_to_string(p.get("title")),
+                    description: value_to_string(p.get("description")),
                     owner: value_to_string(p.get("user").and_then(|u| u.get("name"))),
                     owner_id: value_to_string(p.get("user").and_then(|u| u.get("id"))),
                     is_loved_track: p

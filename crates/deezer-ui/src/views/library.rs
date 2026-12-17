@@ -30,7 +30,7 @@ pub fn render_playlists_grid(
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
-    on_focus_new_pl: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
+    _on_focus_new_pl: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
 ) -> AnyElement {
     let (playlists, show_new, new_title, new_status, filter, read_only, reduced_motion) = {
         let s = store.read(cx);
@@ -111,25 +111,9 @@ pub fn render_playlists_grid(
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, _, _, cx| {
-                            let blocked = view.store.update(cx, |s, cx| {
-                                if s.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly
-                                {
-                                    s.model.status_banner = Some(
-                                        "Read-only mode is active — cloud modifications are disabled (change in Settings)."
-                                            .to_string(),
-                                    );
-                                    cx.notify();
-                                    true
-                                } else {
-                                    s.model.show_new_playlist_input =
-                                        !s.model.show_new_playlist_input;
-                                    cx.notify();
-                                    false
-                                }
+                            view.store.update(cx, |s, cx| {
+                                s.open_create_playlist(cx);
                             });
-                            if !blocked {
-                                on_focus_new_pl(view, cx);
-                            }
                         }),
                     ),
                 ),

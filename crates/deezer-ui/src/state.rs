@@ -346,6 +346,7 @@ pub enum OverlayState {
     ConnectPicker,
     TrackContextMenu(Box<Track>),
     AddToPlaylistPicker(Box<Track>),
+    CreatePlaylistModal,
     RenamePlaylistModal(Box<Playlist>),
 }
 
@@ -367,6 +368,7 @@ pub enum CloudWriteAction {
     },
     CreatePlaylist {
         title: String,
+        description: String,
         track_ids: Vec<String>,
         status: PlaylistStatus,
     },
@@ -386,6 +388,7 @@ pub enum CloudWriteAction {
     RenamePlaylist {
         playlist: Box<Playlist>,
         new_title: String,
+        new_description: String,
         new_status: PlaylistStatus,
     },
     DeletePlaylist {
@@ -440,6 +443,7 @@ impl CloudWriteAction {
             }
             Self::CreatePlaylist {
                 title,
+                description: _,
                 track_ids,
                 status,
             } => {
@@ -478,6 +482,7 @@ impl CloudWriteAction {
             Self::RenamePlaylist {
                 playlist,
                 new_title,
+                new_description: _,
                 new_status,
             } => {
                 format!(
@@ -625,6 +630,7 @@ pub struct AppModel {
     pub library_sync_status: LibrarySyncStatus,
     pub pending_cloud_write: Option<CloudWriteAction>,
     pub rename_playlist_input: String,
+    pub rename_playlist_description: String,
     pub rename_playlist_status: PlaylistStatus,
 
     pub search_query: String,
@@ -653,6 +659,7 @@ pub struct AppModel {
     // Editable UI input buffers (for Login ARL, Search, inline Track filter, New Playlist, Retagger)
     pub arl_input: String,
     pub new_playlist_title: String,
+    pub new_playlist_description: String,
     pub new_playlist_status: PlaylistStatus,
     pub show_new_playlist_input: bool,
     pub library_filter: String,
@@ -740,6 +747,7 @@ impl AppModel {
             library_sync_status: LibrarySyncStatus::Idle,
             pending_cloud_write: None,
             rename_playlist_input: String::new(),
+            rename_playlist_description: String::new(),
             rename_playlist_status: PlaylistStatus::Public,
             search_query: String::new(),
             recent_searches: Vec::new(),
@@ -763,6 +771,7 @@ impl AppModel {
             status_banner: None,
             arl_input: settings.arl.clone().unwrap_or_default(),
             new_playlist_title: String::new(),
+            new_playlist_description: String::new(),
             new_playlist_status: PlaylistStatus::Public,
             show_new_playlist_input: false,
             library_filter: String::new(),
@@ -2399,6 +2408,7 @@ impl AppStore {
                             uid
                         },
                         name: "Favourite tracks".to_string(),
+                        description: String::new(),
                         owner: self.model.account.name.clone(),
                         owner_id: self.model.account.user_id.clone(),
                         is_loved_track: true,
@@ -3517,6 +3527,23 @@ impl AppStore {
         cx.notify();
     }
 
+    pub fn open_create_playlist(&mut self, cx: &mut Context<Self>) {
+        if self.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly {
+            self.model.status_banner = Some(
+                "Read-only mode is active — cloud modifications are disabled (change in Settings)."
+                    .to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        self.model.new_playlist_title.clear();
+        self.model.new_playlist_description.clear();
+        self.model.new_playlist_status = PlaylistStatus::Public;
+        self.model.show_new_playlist_input = false;
+        self.model.overlay = OverlayState::CreatePlaylistModal;
+        cx.notify();
+    }
+
     pub fn open_rename_playlist(&mut self, playlist: Playlist, cx: &mut Context<Self>) {
         if self.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly {
             self.model.status_banner = Some(
@@ -3534,6 +3561,7 @@ impl AppStore {
             return;
         }
         self.model.rename_playlist_input = playlist.name.clone();
+        self.model.rename_playlist_description = playlist.description.clone();
         self.model.rename_playlist_status = playlist.status;
         self.model.overlay = OverlayState::RenamePlaylistModal(Box::new(playlist));
         cx.notify();
@@ -3743,18 +3771,28 @@ impl AppStore {
 
             CloudWriteAction::CreatePlaylist {
                 title,
+                description,
                 track_ids,
                 status,
             } => {
                 self.model.new_playlist_title.clear();
+                self.model.new_playlist_description.clear();
                 self.model.new_playlist_status = PlaylistStatus::Public;
                 self.model.show_new_playlist_input = false;
+                if matches!(self.model.overlay, OverlayState::CreatePlaylistModal) {
+                    self.model.overlay = OverlayState::None;
+                }
                 cx.notify();
                 cx.spawn(async move |this, cx| {
                     let res = handle
                         .spawn(async move {
                             let id = client
-                                .create_playlist_with_status(&title, &track_ids, status)
+                                .create_playlist_with_details(
+                                    &title,
+                                    &description,
+                                    &track_ids,
+                                    status,
+                                )
                                 .await?;
                             let pls = client.playlists().await?;
                             Ok::<_, DeezerError>((id, pls))
@@ -3968,17 +4006,20 @@ impl AppStore {
             CloudWriteAction::RenamePlaylist {
                 playlist,
                 new_title,
+                new_description,
                 new_status,
             } => {
                 let trimmed = new_title.trim().to_string();
                 if trimmed.is_empty() {
                     return;
                 }
+                let trimmed_desc = new_description.trim().to_string();
                 let prev_pls = self.model.user_playlists.clone();
                 let prev_detail = self.model.detail_playlist.clone();
                 for p in Arc::make_mut(&mut self.model.user_playlists) {
                     if p.id == playlist.id {
                         p.name = trimmed.clone();
+                        p.description = trimmed_desc.clone();
                         p.status = new_status;
                     }
                 }
@@ -3986,6 +4027,7 @@ impl AppStore {
                     && pl.id == playlist.id
                 {
                     pl.name = trimmed.clone();
+                    pl.description = trimmed_desc.clone();
                     pl.status = new_status;
                 }
                 self.model.overlay = OverlayState::None;
@@ -3995,7 +4037,14 @@ impl AppStore {
                 cx.spawn(async move |this, cx| {
                     let res = handle
                         .spawn(async move {
-                            client.update_playlist(&pid, &trimmed, new_status).await?;
+                            client
+                                .update_playlist_with_description(
+                                    &pid,
+                                    &trimmed,
+                                    &trimmed_desc,
+                                    new_status,
+                                )
+                                .await?;
                             let pls = client.playlists().await.ok();
                             Ok::<_, DeezerError>(pls)
                         })
@@ -4103,12 +4152,23 @@ impl AppStore {
 
     pub fn create_playlist(&mut self, title: String, cx: &mut Context<Self>) {
         let status = self.model.new_playlist_status;
-        self.create_playlist_with_status(title, status, cx);
+        let desc = self.model.new_playlist_description.clone();
+        self.create_playlist_with_details(title, desc, status, cx);
     }
 
     pub fn create_playlist_with_status(
         &mut self,
         title: String,
+        status: PlaylistStatus,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_playlist_with_details(title, String::new(), status, cx);
+    }
+
+    pub fn create_playlist_with_details(
+        &mut self,
+        title: String,
+        description: String,
         status: PlaylistStatus,
         cx: &mut Context<Self>,
     ) {
@@ -4119,6 +4179,7 @@ impl AppStore {
         self.request_cloud_write(
             CloudWriteAction::CreatePlaylist {
                 title: trimmed,
+                description: description.trim().to_string(),
                 track_ids: Vec::new(),
                 status,
             },
@@ -4175,18 +4236,25 @@ impl AppStore {
 
     pub fn rename_playlist(&mut self, playlist: Playlist, new_title: String, cx: &mut Context<Self>) {
         let status = self.model.rename_playlist_status;
-        self.update_playlist_details(playlist, new_title, status, cx);
+        let desc = self.model.rename_playlist_description.clone();
+        self.update_playlist_details(playlist, new_title, desc, status, cx);
     }
 
     pub fn update_playlist_details(
         &mut self,
         playlist: Playlist,
         new_title: String,
+        new_description: String,
         new_status: PlaylistStatus,
         cx: &mut Context<Self>,
     ) {
         let trimmed = new_title.trim().to_string();
-        if trimmed.is_empty() || (trimmed == playlist.name && new_status == playlist.status) {
+        let trimmed_desc = new_description.trim().to_string();
+        if trimmed.is_empty()
+            || (trimmed == playlist.name
+                && trimmed_desc == playlist.description.trim()
+                && new_status == playlist.status)
+        {
             self.model.overlay = OverlayState::None;
             cx.notify();
             return;
@@ -4195,6 +4263,7 @@ impl AppStore {
             CloudWriteAction::RenamePlaylist {
                 playlist: Box::new(playlist),
                 new_title: trimmed,
+                new_description: trimmed_desc,
                 new_status,
             },
             cx,

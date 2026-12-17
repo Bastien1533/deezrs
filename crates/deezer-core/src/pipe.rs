@@ -816,6 +816,7 @@ fn parse_recently_played_node(node: &Value) -> Option<RecentlyPlayedItem> {
             Some(RecentlyPlayedItem::Playlist(Playlist {
                 id,
                 name,
+                description: String::new(),
                 owner,
                 owner_id,
                 is_loved_track,

@@ -1015,6 +1015,7 @@ fn cloud_write_policy_safety_gate_matrix_and_destructive_confirm() {
         playlist: Box::new(Playlist {
             id: "101".into(),
             name: "Roadtrip".into(),
+            description: String::new(),
             owner: "Me".into(),
             owner_id: "777".into(),
             is_loved_track: false,
@@ -1051,6 +1052,7 @@ fn app_model_apply_library_snapshot_is_idempotent_and_tracks_changes() {
         playlists: vec![Playlist {
             id: "10".into(),
             name: "Chill".into(),
+            description: String::new(),
             owner: "Me".into(),
             owner_id: "777".into(),
             is_loved_track: false,

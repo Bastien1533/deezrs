@@ -654,7 +654,6 @@ fn render_route_body(
         Route::Login => login::render_login(active_input, theme, store, cx),
         Route::Home => home::render_home(
             bp,
-            false,
             home_recent_scroll,
             home_charts_scroll,
             home_feed_scrolls,
@@ -674,15 +673,9 @@ fn render_route_body(
             cx,
             |view, cx| view.set_active_input(ActiveInput::DetailFilter, cx),
         ),
-        Route::Playlists => library::render_playlists_grid(
-            bp,
-            content_width,
-            active_input,
-            theme,
-            store,
-            cx,
-            |view, cx| view.set_active_input(ActiveInput::NewPlaylist, cx),
-        ),
+        Route::Playlists => {
+            library::render_playlists_grid(bp, content_width, theme, store, cx)
+        }
         Route::Albums => library::render_albums_grid(bp, content_width, theme, store, cx),
         Route::Artists => library::render_artists_grid(bp, content_width, theme, store, cx),
         Route::Podcasts => library::render_podcasts_view(theme, store, cx),

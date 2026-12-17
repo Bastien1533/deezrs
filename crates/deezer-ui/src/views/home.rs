@@ -36,7 +36,6 @@ const FLOW_MOODS: &[(&str, &str, &str, u32)] = &[
 #[allow(clippy::too_many_arguments)]
 pub fn render_home(
     bp: Breakpoint,
-    explore_mode: bool,
     recent_scroll: &ScrollHandle,
     charts_scroll: &ScrollHandle,
     feed_scrolls: &mut HashMap<String, ScrollHandle>,
@@ -139,30 +138,8 @@ pub fn render_home(
         .flex_col()
         .gap(px(28.0));
 
-    if explore_mode {
-        page = page.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .font_family(theme.font_display)
-                        .text_size(px(28.0))
-                        .text_color(theme.text_primary)
-                        .child("Explore"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_secondary)
-                        .child("Global Charts & Releases"),
-                ),
-        );
-    }
-
     // 1. Mixes inspired by... (4x3 grid of compact tiles)
-    if !explore_mode && !mixes.is_empty() {
+    if !mixes.is_empty() {
         let mut rows = Vec::new();
         for chunk in mixes.chunks(mix_cols) {
             let mut row = div().w_full().flex().gap(px(12.0));
@@ -328,21 +305,20 @@ pub fn render_home(
     }
 
     // 3. Flow + Circular Mood Launcher row
-    if !explore_mode {
-        page = page.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .text_size(px(18.0))
-                                .font_weight(FontWeight::BOLD)
+    page = page.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text_primary)
                                 .child("Flow"),
                         )
@@ -442,12 +418,9 @@ pub fn render_home(
                         })),
                 ),
         );
-    }
 
-    // 4. Below Flow:
-    //    - On Home (when logged in and feed loaded): Deezer's auto-generated personalized sections.
-    //    - On Explore (or logged-out / fallback): Top Charts & Popular Artists.
-    if !explore_mode && !home_sections.is_empty() {
+    // 4. Below Flow: Deezer's auto-generated personalized sections or Top Charts & Popular Artists fallback.
+    if !home_sections.is_empty() {
         for (sec_idx, section) in home_sections.iter().enumerate() {
             let scroll_handle = feed_scrolls
                 .entry(section.id.clone())
@@ -554,7 +527,7 @@ pub fn render_home(
                         div().flex().flex_wrap().gap(px(16.0)).children(
                             ch.artists
                                 .iter()
-                                .take(if explore_mode { 14 } else { 7 })
+                                .take(7)
                                 .enumerate()
                                 .map(|(i, a)| artist_circle_card(a, i, theme, store, cx)),
                         ),

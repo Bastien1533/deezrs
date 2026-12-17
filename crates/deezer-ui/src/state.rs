@@ -662,7 +662,6 @@ pub struct AppModel {
     pub new_playlist_title: String,
     pub new_playlist_description: String,
     pub new_playlist_status: PlaylistStatus,
-    pub show_new_playlist_input: bool,
     pub library_filter: String,
     pub settings: UiSettings,
     pub carousel_offset_recent: usize,
@@ -780,7 +779,6 @@ impl AppModel {
             new_playlist_title: String::new(),
             new_playlist_description: String::new(),
             new_playlist_status: PlaylistStatus::Public,
-            show_new_playlist_input: false,
             library_filter: String::new(),
             settings,
             carousel_offset_recent: 0,
@@ -1958,8 +1956,10 @@ impl AppStore {
             return;
         };
         client.set_quality(self.model.settings.stream_quality);
-        if let Some(ref pid) = self.model.settings.profile_id {
-            let _ = client.set_profile_id(Some(pid));
+        if let Some(ref pid) = self.model.settings.profile_id
+            && let Err(err) = client.set_profile_id(Some(pid))
+        {
+            tracing::debug!(error = %err, "set_profile_id failed");
         }
 
         let client = Arc::new(client);
@@ -3295,7 +3295,9 @@ impl AppStore {
             let _ = this.update(cx, |store, _cx| {
                 if let Ok(Ok(plan)) = res {
                     let _guard = store.tokio.enter();
-                    let _ = player.preload(plan, dur, None);
+                    if let Err(err) = player.preload(plan, dur, None) {
+                        tracing::debug!(error = %err, "gapless preload failed");
+                    }
                 }
             });
         })
@@ -3557,10 +3559,11 @@ impl AppStore {
         self.model.settings.cloud_write_policy = policy;
         if policy == CloudWritePolicy::ReadOnly {
             self.model.pending_cloud_write = None;
-            self.model.show_new_playlist_input = false;
             if matches!(
                 self.model.overlay,
-                OverlayState::AddToPlaylistPicker(_) | OverlayState::RenamePlaylistModal(_)
+                OverlayState::AddToPlaylistPicker(_)
+                    | OverlayState::CreatePlaylistModal
+                    | OverlayState::RenamePlaylistModal(_)
             ) {
                 self.model.overlay = OverlayState::None;
             }
@@ -3621,7 +3624,6 @@ impl AppStore {
         self.model.new_playlist_title.clear();
         self.model.new_playlist_description.clear();
         self.model.new_playlist_status = PlaylistStatus::Public;
-        self.model.show_new_playlist_input = false;
         self.model.overlay = OverlayState::CreatePlaylistModal;
         cx.notify();
     }
@@ -3696,14 +3698,15 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         let maybe_action = self.model.resolve_pending_cloud_write(next_policy);
-        if next_policy == CloudWritePolicy::ReadOnly {
-            self.model.show_new_playlist_input = false;
-            if matches!(
+        if next_policy == CloudWritePolicy::ReadOnly
+            && matches!(
                 self.model.overlay,
-                OverlayState::AddToPlaylistPicker(_) | OverlayState::RenamePlaylistModal(_)
-            ) {
-                self.model.overlay = OverlayState::None;
-            }
+                OverlayState::AddToPlaylistPicker(_)
+                    | OverlayState::CreatePlaylistModal
+                    | OverlayState::RenamePlaylistModal(_)
+            )
+        {
+            self.model.overlay = OverlayState::None;
         }
         self.persist_settings();
         if let Some(action) = maybe_action {
@@ -3860,7 +3863,6 @@ impl AppStore {
                 self.model.new_playlist_title.clear();
                 self.model.new_playlist_description.clear();
                 self.model.new_playlist_status = PlaylistStatus::Public;
-                self.model.show_new_playlist_input = false;
                 if matches!(self.model.overlay, OverlayState::CreatePlaylistModal) {
                     self.model.overlay = OverlayState::None;
                 }

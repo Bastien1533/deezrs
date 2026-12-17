@@ -1,14 +1,14 @@
 //! Axum HTTP/JSON + SSE ControlServer wire-compatible with Go
 //! `OpenDeezer/internal/control`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Extension, RawQuery, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -493,6 +493,7 @@ fn build_router(state: Arc<ServerInner>) -> Router {
         .route("/search", get(handle_search))
         .route("/history/recent", get(handle_history_recent))
         .route("/eq", get(handle_eq_get))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             require_auth_middleware,
@@ -520,10 +521,12 @@ fn build_router(state: Arc<ServerInner>) -> Router {
         .route("/queue/remove", post(handle_queue_remove))
         .route("/queue/move", post(handle_queue_move))
         .route("/eq", post(handle_eq_set))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             require_auth_middleware,
         ))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             csrf_origin_guard,
@@ -531,6 +534,7 @@ fn build_router(state: Arc<ServerInner>) -> Router {
 
     let events_route = Router::new()
         .route("/events", get(handle_events))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             require_auth_events_middleware,
@@ -543,6 +547,7 @@ fn build_router(state: Arc<ServerInner>) -> Router {
         .merge(authed_gets)
         .merge(authed_posts)
         .fallback(handle_method_or_not_found)
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             host_rebinding_guard,
@@ -1690,6 +1695,3 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
         .body(Body::from(body))
         .unwrap_or_else(|_| status.into_response())
 }
-
-#[allow(dead_code)]
-fn _unused_check(_set: &HashSet<String>) {}

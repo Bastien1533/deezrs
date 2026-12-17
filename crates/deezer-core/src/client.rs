@@ -3126,15 +3126,34 @@ impl DeezerClient {
     /// Fetch any Deezer channel page (e.g. `/channels/charts`, `/channels/rap`)
     /// by extracting `window.__DZR_APP_STATE__` from the official web page.
     pub async fn fetch_channel_page(&self, target: &str) -> Result<crate::models::ExplorePage> {
-        let trimmed = target.trim().trim_start_matches('/');
+        let raw = target.trim();
+        if raw.is_empty()
+            || !raw.starts_with('/')
+            || raw.contains("://")
+            || raw.contains("..")
+            || raw.contains('@')
+            || raw.contains('\\')
+            || raw.bytes().any(|b| b.is_ascii_control())
+        {
+            return Err(DeezerError::InvalidInput(format!(
+                "invalid channel target: {raw}"
+            )));
+        }
+        let trimmed = raw.trim_start_matches('/');
         let path = if trimmed.starts_with("us/") || trimmed.starts_with("en/") {
             format!("/{trimmed}")
         } else {
             format!("/us/{trimmed}")
         };
         let url = format!("{}{path}", self.web_origin());
-        let mut req = self
-            .http
+        // Disable cross-host redirects so ARL/session cookies are never forwarded off-origin.
+        let web_http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(DeezerError::from_reqwest)?;
+        let mut req = web_http
             .get(&url)
             .header(USER_AGENT, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");

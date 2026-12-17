@@ -270,7 +270,9 @@ impl PlatformCapabilities for DesktopPlatform {
     }
 
     fn reveal_in_folder(&self, path: &Path) {
-        let _ = spawn_reveal(path);
+        if let Err(err) = spawn_reveal(path) {
+            tracing::debug!(error = %err, path = %path.display(), "failed to reveal path in file manager");
+        }
     }
 
     fn load_settings(&self) -> UiSettings {

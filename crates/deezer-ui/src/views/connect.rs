@@ -9,7 +9,7 @@ use crate::icons::IconName;
 use crate::state::{AppStore, OverlayState};
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
-use crate::views::components::{icon_button, pill_button};
+use crate::views::components::{icon_button, modal_frame, pill_button};
 
 pub fn render_connect_picker(
     theme: &ThemeTokens,
@@ -33,45 +33,18 @@ pub fn render_connect_picker(
     let store_scan = store.clone();
     let store_disc = store.clone();
 
-    div()
-        .id("connect-picker-backdrop")
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.65))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+    modal_frame(
+        "connect-picker",
+        420.0,
+        theme,
+        move |cx| {
             store_backdrop.update(cx, |s, cx| {
                 s.model.overlay = OverlayState::None;
                 cx.notify();
             });
-        })
-        .child(
-            div()
-                .id("connect-picker-card")
-                .w(px(420.0))
-                .max_w_full()
-                .p(px(20.0))
-                .rounded(px(14.0))
-                .bg(theme.bg_chrome)
-                .shadow(vec![gpui::BoxShadow {
-                    color: gpui::hsla(0.0, 0.0, 0.0, 0.55),
-                    offset: gpui::point(px(0.0), px(16.0)),
-                    blur_radius: px(40.0),
-                    spread_radius: px(4.0),
-                    inset: false,
-                }])
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(
+        },
+        |card| {
+            card.child(
                     div()
                         .flex()
                         .items_center()
@@ -249,7 +222,7 @@ pub fn render_connect_picker(
                         .text_color(theme.danger)
                         .child(msg)
                         .into_any_element()
-                })),
-        )
-        .into_any_element()
+                }))
+        },
+    )
 }

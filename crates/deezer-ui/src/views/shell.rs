@@ -20,7 +20,10 @@ use crate::layout::Breakpoint;
 use crate::platform::CloudWritePolicy;
 use crate::state::{AppStore, CloudWriteAction, OverlayState, Route};
 use crate::theme::{ThemeTokens, quality_badge};
-use crate::views::components::{cover_box, icon_button, pill_button, pill_button_icon, text_caret};
+use crate::views::components::{
+    TextInputBoxProps, cover_box, icon_button, modal_frame, pill_button, pill_button_icon,
+    text_caret, text_input_box,
+};
 use crate::views::player_bar::PlayerBarView;
 use crate::views::{
     artist, connect, detail, downloads, explore, home, library, login, player_bar, queue_overlay,
@@ -2122,78 +2125,18 @@ fn render_add_to_playlist_picker(
         .into_any_element()
 }
 
+enum PlaylistFormMode {
+    Create,
+    Edit(Playlist),
+}
+
 fn render_create_playlist_modal(
     active_input: ActiveInput,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (title_val, desc_val, selected_status, reduced_motion) = {
-        let s = store.read(cx);
-        (
-            s.model.new_playlist_title.clone(),
-            s.model.new_playlist_description.clone(),
-            s.model.new_playlist_status,
-            s.model.settings.reduced_motion,
-        )
-    };
-    let s_submit = store.clone();
-    let title_submit = title_val.clone();
-    let desc_submit = desc_val.clone();
-    let s_status_pub = store.clone();
-    let s_status_priv = store.clone();
-    let s_status_collab = store.clone();
-
-    render_playlist_form_modal(
-        "create-pl",
-        "Create playlist",
-        "Create",
-        &title_val,
-        "Playlist name",
-        &desc_val,
-        "Playlist description",
-        selected_status,
-        active_input == ActiveInput::NewPlaylist,
-        active_input == ActiveInput::NewPlaylistDescription,
-        reduced_motion,
-        theme,
-        store,
-        cx,
-        |view, cx| view.set_active_input(ActiveInput::NewPlaylist, cx),
-        |view, cx| view.set_active_input(ActiveInput::NewPlaylistDescription, cx),
-        move |cx| {
-            s_status_pub.update(cx, |s, cx| {
-                if s.model.new_playlist_status == PlaylistStatus::Private {
-                    s.model.new_playlist_status = PlaylistStatus::Public;
-                }
-                cx.notify();
-            });
-        },
-        move |cx| {
-            s_status_priv.update(cx, |s, cx| {
-                s.model.new_playlist_status = PlaylistStatus::Private;
-                cx.notify();
-            });
-        },
-        move |cx| {
-            s_status_collab.update(cx, |s, cx| {
-                s.model.new_playlist_status =
-                    if s.model.new_playlist_status == PlaylistStatus::Collaborative {
-                        PlaylistStatus::Public
-                    } else {
-                        PlaylistStatus::Collaborative
-                    };
-                cx.notify();
-            });
-        },
-        move |cx| {
-            let t = title_submit.clone();
-            let d = desc_submit.clone();
-            s_submit.update(cx, |s, cx| {
-                s.create_playlist_with_details(t, d, selected_status, cx);
-            });
-        },
-    )
+    render_playlist_form_modal(PlaylistFormMode::Create, active_input, theme, store, cx)
 }
 
 fn render_rename_playlist_modal(
@@ -2203,143 +2146,192 @@ fn render_rename_playlist_modal(
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (title_val, desc_val, selected_status, reduced_motion) = {
-        let s = store.read(cx);
-        (
-            s.model.rename_playlist_input.clone(),
-            s.model.rename_playlist_description.clone(),
-            s.model.rename_playlist_status,
-            s.model.settings.reduced_motion,
-        )
-    };
-    let s_submit = store.clone();
-    let pl_save = playlist.clone();
-    let title_submit = title_val.clone();
-    let desc_submit = desc_val.clone();
-    let s_status_pub = store.clone();
-    let s_status_priv = store.clone();
-    let s_status_collab = store.clone();
-
     render_playlist_form_modal(
-        "rename-pl",
-        "Edit playlist",
-        "Save",
-        &title_val,
-        "Playlist name",
-        &desc_val,
-        "Playlist description",
-        selected_status,
-        active_input == ActiveInput::RenamePlaylist,
-        active_input == ActiveInput::EditPlaylistDescription,
-        reduced_motion,
+        PlaylistFormMode::Edit(playlist.clone()),
+        active_input,
         theme,
         store,
         cx,
-        |view, cx| view.set_active_input(ActiveInput::RenamePlaylist, cx),
-        |view, cx| view.set_active_input(ActiveInput::EditPlaylistDescription, cx),
-        move |cx| {
-            s_status_pub.update(cx, |s, cx| {
-                if s.model.rename_playlist_status == PlaylistStatus::Private {
-                    s.model.rename_playlist_status = PlaylistStatus::Public;
-                }
-                cx.notify();
-            });
-        },
-        move |cx| {
-            s_status_priv.update(cx, |s, cx| {
-                s.model.rename_playlist_status = PlaylistStatus::Private;
-                cx.notify();
-            });
-        },
-        move |cx| {
-            s_status_collab.update(cx, |s, cx| {
-                s.model.rename_playlist_status =
-                    if s.model.rename_playlist_status == PlaylistStatus::Collaborative {
-                        PlaylistStatus::Public
-                    } else {
-                        PlaylistStatus::Collaborative
-                    };
-                cx.notify();
-            });
-        },
-        move |cx| {
-            let p = pl_save.clone();
-            let t = title_submit.clone();
-            let d = desc_submit.clone();
-            s_submit.update(cx, |s, cx| {
-                s.update_playlist_details(p, t, d, selected_status, cx);
-            });
-        },
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_playlist_form_modal(
-    id_prefix: &'static str,
-    heading: &'static str,
-    submit_label: &'static str,
-    name_val: &str,
-    name_placeholder: &'static str,
-    desc_val: &str,
-    desc_placeholder: &'static str,
-    selected_status: PlaylistStatus,
-    name_focused: bool,
-    desc_focused: bool,
-    reduced_motion: bool,
+    mode: PlaylistFormMode,
+    active_input: ActiveInput,
     theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
-    on_focus_name: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
-    on_focus_desc: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
-    on_select_public: impl Fn(&mut gpui::App) + 'static,
-    on_select_private: impl Fn(&mut gpui::App) + 'static,
-    on_toggle_collab: impl Fn(&mut gpui::App) + 'static,
-    on_submit: impl Fn(&mut gpui::App) + 'static,
 ) -> AnyElement {
+    let is_edit = matches!(mode, PlaylistFormMode::Edit(_));
+    let id_prefix = if is_edit { "rename-pl" } else { "create-pl" };
+    let heading = if is_edit { "Edit playlist" } else { "Create playlist" };
+    let submit_label = if is_edit { "Save" } else { "Create" };
+
+    let (name_val, desc_val, selected_status, reduced_motion) = {
+        let s = store.read(cx);
+        if is_edit {
+            (
+                s.model.rename_playlist_input.clone(),
+                s.model.rename_playlist_description.clone(),
+                s.model.rename_playlist_status,
+                s.model.settings.reduced_motion,
+            )
+        } else {
+            (
+                s.model.new_playlist_title.clone(),
+                s.model.new_playlist_description.clone(),
+                s.model.new_playlist_status,
+                s.model.settings.reduced_motion,
+            )
+        }
+    };
+    let name_focused = if is_edit {
+        active_input == ActiveInput::RenamePlaylist
+    } else {
+        active_input == ActiveInput::NewPlaylist
+    };
+    let desc_focused = if is_edit {
+        active_input == ActiveInput::EditPlaylistDescription
+    } else {
+        active_input == ActiveInput::NewPlaylistDescription
+    };
+
     let s_bg = store.clone();
     let s_x = store.clone();
     let s_cancel = store.clone();
+    let s_pub = store.clone();
+    let s_priv = store.clone();
+    let s_collab = store.clone();
+    let s_submit = store.clone();
+    let title_submit = name_val.clone();
+    let desc_submit = desc_val.clone();
+
     let is_public = selected_status != PlaylistStatus::Private;
     let is_private = selected_status == PlaylistStatus::Private;
     let is_collab = selected_status == PlaylistStatus::Collaborative;
     let can_submit = !name_val.trim().is_empty();
 
-    div()
-        .id(SharedString::from(format!("{id_prefix}-backdrop")))
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.65))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+    let name_input = text_input_box(
+        TextInputBoxProps {
+            id: SharedString::from(format!("{id_prefix}-name-input")),
+            display_text: name_val.clone(),
+            placeholder: "Playlist name",
+            is_empty: name_val.is_empty(),
+            focused: name_focused,
+            reduced_motion,
+            multiline: false,
+            height_px: 40.0,
+            text_size_px: 13.0,
+            theme,
+        },
+        cx,
+        move |view, cx| {
+            view.set_active_input(
+                if is_edit {
+                    ActiveInput::RenamePlaylist
+                } else {
+                    ActiveInput::NewPlaylist
+                },
+                cx,
+            );
+        },
+    );
+
+    let desc_input = text_input_box(
+        TextInputBoxProps {
+            id: SharedString::from(format!("{id_prefix}-desc-input")),
+            display_text: desc_val.clone(),
+            placeholder: "Playlist description",
+            is_empty: desc_val.is_empty(),
+            focused: desc_focused,
+            reduced_motion,
+            multiline: true,
+            height_px: 88.0,
+            text_size_px: 13.0,
+            theme,
+        },
+        cx,
+        move |view, cx| {
+            view.set_active_input(
+                if is_edit {
+                    ActiveInput::EditPlaylistDescription
+                } else {
+                    ActiveInput::NewPlaylistDescription
+                },
+                cx,
+            );
+        },
+    );
+
+    let on_select_public = move |cx: &mut gpui::App| {
+        s_pub.update(cx, |s, cx| {
+            let st = if is_edit {
+                &mut s.model.rename_playlist_status
+            } else {
+                &mut s.model.new_playlist_status
+            };
+            if *st == PlaylistStatus::Private {
+                *st = PlaylistStatus::Public;
+            }
+            cx.notify();
+        });
+    };
+    let on_select_private = move |cx: &mut gpui::App| {
+        s_priv.update(cx, |s, cx| {
+            let st = if is_edit {
+                &mut s.model.rename_playlist_status
+            } else {
+                &mut s.model.new_playlist_status
+            };
+            *st = PlaylistStatus::Private;
+            cx.notify();
+        });
+    };
+    let on_toggle_collab = move |cx: &mut gpui::App| {
+        s_collab.update(cx, |s, cx| {
+            let st = if is_edit {
+                &mut s.model.rename_playlist_status
+            } else {
+                &mut s.model.new_playlist_status
+            };
+            *st = if *st == PlaylistStatus::Collaborative {
+                PlaylistStatus::Public
+            } else {
+                PlaylistStatus::Collaborative
+            };
+            cx.notify();
+        });
+    };
+    let on_submit = move |cx: &mut gpui::App| {
+        let t = title_submit.clone();
+        let d = desc_submit.clone();
+        match &mode {
+            PlaylistFormMode::Create => {
+                s_submit.update(cx, |s, cx| {
+                    s.create_playlist_with_details(t, d, selected_status, cx);
+                });
+            }
+            PlaylistFormMode::Edit(pl) => {
+                let p = pl.clone();
+                s_submit.update(cx, |s, cx| {
+                    s.update_playlist_details(p, t, d, selected_status, cx);
+                });
+            }
+        }
+    };
+
+    modal_frame(
+        id_prefix,
+        560.0,
+        theme,
+        move |cx| {
             s_bg.update(cx, |s, cx| {
                 s.model.overlay = OverlayState::None;
                 cx.notify();
             });
-        })
-        .child(
-            div()
-                .id(SharedString::from(format!("{id_prefix}-card")))
-                .w(px(560.0))
-                .max_w_full()
-                .p(px(24.0))
-                .rounded(px(16.0))
-                .bg(theme.bg_chrome)
-                .shadow(vec![gpui::BoxShadow {
-                    color: gpui::hsla(0.0, 0.0, 0.0, 0.55),
-                    offset: gpui::point(px(0.0), px(16.0)),
-                    blur_radius: px(40.0),
-                    spread_radius: px(4.0),
-                    inset: false,
-                }])
-                .flex()
-                .flex_col()
-                .gap(px(16.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        },
+        |card| {
+            card
                 // Title + Close (×)
                 .child(
                     div()
@@ -2382,51 +2374,7 @@ fn render_playlist_form_modal(
                                 .text_color(theme.text_primary)
                                 .child("Name"),
                         )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{id_prefix}-name-input")))
-                                .w_full()
-                                .h(px(40.0))
-                                .px(px(12.0))
-                                .rounded(px(8.0))
-                                .bg(theme.bg_surface)
-                                .when(name_focused, |d| d.border_1().border_color(theme.accent))
-                                .cursor_text()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.0))
-                                .text_size(px(13.0))
-                                .text_color(if name_val.is_empty() {
-                                    theme.text_muted
-                                } else {
-                                    theme.text_primary
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |view, _, _, cx| {
-                                        on_focus_name(view, cx);
-                                    }),
-                                )
-                                .when(name_focused && name_val.is_empty(), |d| {
-                                    d.child(text_caret(
-                                        SharedString::from(format!("{id_prefix}-name-caret")),
-                                        theme,
-                                        reduced_motion,
-                                    ))
-                                })
-                                .child(if name_val.is_empty() {
-                                    name_placeholder.to_string()
-                                } else {
-                                    name_val.to_string()
-                                })
-                                .when(name_focused && !name_val.is_empty(), |d| {
-                                    d.child(text_caret(
-                                        SharedString::from(format!("{id_prefix}-name-caret")),
-                                        theme,
-                                        reduced_motion,
-                                    ))
-                                }),
-                        ),
+                        .child(name_input),
                 )
                 // Description field
                 .child(
@@ -2441,52 +2389,7 @@ fn render_playlist_form_modal(
                                 .text_color(theme.text_primary)
                                 .child("Description"),
                         )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{id_prefix}-desc-input")))
-                                .w_full()
-                                .min_h(px(88.0))
-                                .px(px(12.0))
-                                .py(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(theme.bg_surface)
-                                .when(desc_focused, |d| d.border_1().border_color(theme.accent))
-                                .cursor_text()
-                                .flex()
-                                .items_start()
-                                .gap(px(2.0))
-                                .text_size(px(13.0))
-                                .text_color(if desc_val.is_empty() {
-                                    theme.text_muted
-                                } else {
-                                    theme.text_primary
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |view, _, _, cx| {
-                                        on_focus_desc(view, cx);
-                                    }),
-                                )
-                                .when(desc_focused && desc_val.is_empty(), |d| {
-                                    d.child(text_caret(
-                                        SharedString::from(format!("{id_prefix}-desc-caret")),
-                                        theme,
-                                        reduced_motion,
-                                    ))
-                                })
-                                .child(if desc_val.is_empty() {
-                                    desc_placeholder.to_string()
-                                } else {
-                                    desc_val.to_string()
-                                })
-                                .when(desc_focused && !desc_val.is_empty(), |d| {
-                                    d.child(text_caret(
-                                        SharedString::from(format!("{id_prefix}-desc-caret")),
-                                        theme,
-                                        reduced_motion,
-                                    ))
-                                }),
-                        ),
+                        .child(desc_input),
                 )
                 // Visibility preferences (radios) | Collaborative mode (checkbox)
                 .child(
@@ -2632,9 +2535,9 @@ fn render_playlist_form_modal(
                                 }
                             }),
                         ),
-                ),
-        )
-        .into_any_element()
+                )
+        },
+    )
 }
 
 fn playlist_radio_option(

@@ -17,7 +17,9 @@ use crate::icons::{FilledIcon, IconName};
 use crate::state::{AppStore, DownloadRow, DownloadsTab};
 use crate::theme::{ThemeTokens, format_speed_bps, quality_badge, quality_badge_label};
 use crate::views::RootView;
-use crate::views::components::{icon_button, pill_button, text_caret, underline_tab};
+use crate::views::components::{
+    TextInputBoxProps, icon_button, pill_button, text_input_box, underline_tab,
+};
 use crate::views::shell::ActiveInput;
 
 pub fn render_downloads(
@@ -676,64 +678,24 @@ fn render_settings_tab(
                                         .text_color(theme.text_muted)
                                         .child("Folder template"),
                                 )
-                                .child(
-                                    div()
-                                        .id("dl-folder-tpl-input")
-                                        .px(px(12.0))
-                                        .py(px(8.0))
-                                        .rounded(px(8.0))
-                                        .bg(theme.bg_surface)
-                                        .border_1()
-                                        .border_color(
-                                            if active_input == ActiveInput::FolderTemplate {
-                                                theme.accent.into()
-                                            } else {
-                                                gpui::transparent_black()
-                                            },
-                                        )
-                                        .cursor_text()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(2.0))
-                                        .text_size(px(13.0))
-                                        .text_color(theme.text_primary)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|view, _, _, cx| {
-                                                view.set_active_input(
-                                                    ActiveInput::FolderTemplate,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                        .when(
-                                            active_input == ActiveInput::FolderTemplate
-                                                && settings.folder_template.is_empty(),
-                                            |d| {
-                                                d.child(text_caret(
-                                                    "caret-dl-folder",
-                                                    theme,
-                                                    settings.reduced_motion,
-                                                ))
-                                            },
-                                        )
-                                        .child(if settings.folder_template.is_empty() {
-                                            "%albumartist%/%album%".to_string()
-                                        } else {
-                                            settings.folder_template.clone()
-                                        })
-                                        .when(
-                                            active_input == ActiveInput::FolderTemplate
-                                                && !settings.folder_template.is_empty(),
-                                            |d| {
-                                                d.child(text_caret(
-                                                    "caret-dl-folder",
-                                                    theme,
-                                                    settings.reduced_motion,
-                                                ))
-                                            },
-                                        ),
-                                ),
+                                .child(text_input_box(
+                                    TextInputBoxProps {
+                                        id: "dl-folder-tpl-input".into(),
+                                        display_text: settings.folder_template.clone(),
+                                        placeholder: "%albumartist%/%album%",
+                                        is_empty: settings.folder_template.is_empty(),
+                                        focused: active_input == ActiveInput::FolderTemplate,
+                                        reduced_motion: settings.reduced_motion,
+                                        multiline: false,
+                                        height_px: 36.0,
+                                        text_size_px: 13.0,
+                                        theme,
+                                    },
+                                    cx,
+                                    |view, cx| {
+                                        view.set_active_input(ActiveInput::FolderTemplate, cx);
+                                    },
+                                )),
                         )
                         .child(
                             div()
@@ -748,64 +710,24 @@ fn render_settings_tab(
                                         .text_color(theme.text_muted)
                                         .child("Track template"),
                                 )
-                                .child(
-                                    div()
-                                        .id("dl-track-tpl-input")
-                                        .px(px(12.0))
-                                        .py(px(8.0))
-                                        .rounded(px(8.0))
-                                        .bg(theme.bg_surface)
-                                        .border_1()
-                                        .border_color(
-                                            if active_input == ActiveInput::TrackTemplate {
-                                                theme.accent.into()
-                                            } else {
-                                                gpui::transparent_black()
-                                            },
-                                        )
-                                        .cursor_text()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(2.0))
-                                        .text_size(px(13.0))
-                                        .text_color(theme.text_primary)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|view, _, _, cx| {
-                                                view.set_active_input(
-                                                    ActiveInput::TrackTemplate,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                        .when(
-                                            active_input == ActiveInput::TrackTemplate
-                                                && settings.track_template.is_empty(),
-                                            |d| {
-                                                d.child(text_caret(
-                                                    "caret-dl-track",
-                                                    theme,
-                                                    settings.reduced_motion,
-                                                ))
-                                            },
-                                        )
-                                        .child(if settings.track_template.is_empty() {
-                                            "%tracknumber% - %artist% - %title%".to_string()
-                                        } else {
-                                            settings.track_template.clone()
-                                        })
-                                        .when(
-                                            active_input == ActiveInput::TrackTemplate
-                                                && !settings.track_template.is_empty(),
-                                            |d| {
-                                                d.child(text_caret(
-                                                    "caret-dl-track",
-                                                    theme,
-                                                    settings.reduced_motion,
-                                                ))
-                                            },
-                                        ),
-                                ),
+                                .child(text_input_box(
+                                    TextInputBoxProps {
+                                        id: "dl-track-tpl-input".into(),
+                                        display_text: settings.track_template.clone(),
+                                        placeholder: "%tracknumber% - %artist% - %title%",
+                                        is_empty: settings.track_template.is_empty(),
+                                        focused: active_input == ActiveInput::TrackTemplate,
+                                        reduced_motion: settings.reduced_motion,
+                                        multiline: false,
+                                        height_px: 36.0,
+                                        text_size_px: 13.0,
+                                        theme,
+                                    },
+                                    cx,
+                                    |view, cx| {
+                                        view.set_active_input(ActiveInput::TrackTemplate, cx);
+                                    },
+                                )),
                         ),
                 )
                 .child(

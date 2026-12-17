@@ -37,13 +37,15 @@ pub fn render_explore(
         (s.model.explore_page.clone(), s.model.explore_loading)
     };
     render_explore_page_body(
-        "Explore",
-        true,
-        page,
-        loading,
-        bp,
+        ExplorePageProps {
+            heading: "Explore",
+            is_root_explore: true,
+            page,
+            loading,
+            bp,
+            theme,
+        },
         feed_scrolls,
-        theme,
         store,
         cx,
     )
@@ -65,30 +67,43 @@ pub fn render_channel_detail(
         None => ("Channel".to_string(), None),
     };
     render_explore_page_body(
-        &title,
-        false,
-        page,
-        loading,
-        bp,
+        ExplorePageProps {
+            heading: &title,
+            is_root_explore: false,
+            page,
+            loading,
+            bp,
+            theme,
+        },
         feed_scrolls,
-        theme,
         store,
         cx,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_explore_page_body(
-    heading: &str,
+struct ExplorePageProps<'a> {
+    heading: &'a str,
     is_root_explore: bool,
     page: Option<ExplorePage>,
     loading: bool,
     bp: Breakpoint,
+    theme: &'a ThemeTokens,
+}
+
+fn render_explore_page_body(
+    props: ExplorePageProps<'_>,
     feed_scrolls: &mut HashMap<String, ScrollHandle>,
-    theme: &ThemeTokens,
     store: &Entity<AppStore>,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
+    let ExplorePageProps {
+        heading,
+        is_root_explore,
+        page,
+        loading,
+        bp,
+        theme,
+    } = props;
     let pad = if bp == Breakpoint::Compact { 16.0 } else { 28.0 };
     let store_refresh = store.clone();
 

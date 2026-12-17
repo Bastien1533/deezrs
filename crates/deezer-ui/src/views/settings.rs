@@ -10,7 +10,7 @@ use crate::platform::CloudWritePolicy;
 use crate::state::{AppStore, NowPlayingTab, Route};
 use crate::theme::{ThemePreset, ThemeTokens};
 use crate::views::RootView;
-use crate::views::components::{pill_button, text_caret};
+use crate::views::components::{TextInputBoxProps, pill_button, text_input_box};
 use crate::views::shell::ActiveInput;
 
 pub fn render_settings(
@@ -145,49 +145,22 @@ pub fn render_settings(
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    div()
-                        .id("set-arl-input")
-                        .flex_1()
-                        .px(px(12.0))
-                        .py(px(9.0))
-                        .rounded(px(8.0))
-                        .bg(theme.bg_surface)
-                        .border_1()
-                        .border_color(if active_input == ActiveInput::Arl {
-                            theme.accent.into()
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .cursor_text()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .text_size(px(13.0))
-                        .text_color(if arl_input.is_empty() {
-                            theme.text_muted
-                        } else {
-                            theme.text_primary
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|view, _, _, cx| {
-                                view.set_active_input(ActiveInput::Arl, cx);
-                            }),
-                        )
-                        .children((active_input == ActiveInput::Arl && arl_input.is_empty()).then(
-                            || text_caret("caret-settings-arl", theme, settings.reduced_motion),
-                        ))
-                        .child(if arl_input.is_empty() {
-                            "Paste ARL cookie token (click here, then Cmd/Ctrl+V or type)..."
-                                .to_string()
-                        } else {
-                            mask_arl(&arl_input)
-                        })
-                        .children(
-                            (active_input == ActiveInput::Arl && !arl_input.is_empty()).then(
-                                || text_caret("caret-settings-arl", theme, settings.reduced_motion),
-                            ),
-                        ),
+                    div().flex_1().child(text_input_box(
+                        TextInputBoxProps {
+                            id: "set-arl-input".into(),
+                            display_text: mask_arl(&arl_input),
+                            placeholder: "Paste ARL cookie token (click here, then Cmd/Ctrl+V or type)...",
+                            is_empty: arl_input.is_empty(),
+                            focused: active_input == ActiveInput::Arl,
+                            reduced_motion: settings.reduced_motion,
+                            multiline: false,
+                            height_px: 38.0,
+                            text_size_px: 13.0,
+                            theme,
+                        },
+                        cx,
+                        |view, cx| view.set_active_input(ActiveInput::Arl, cx),
+                    )),
                 )
                 .child(
                     pill_button(

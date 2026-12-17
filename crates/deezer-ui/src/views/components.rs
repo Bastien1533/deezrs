@@ -1303,3 +1303,120 @@ pub fn text_caret(
 }
 
 use gpui::prelude::FluentBuilder as _;
+
+/// Configuration for [`text_input_box`].
+pub struct TextInputBoxProps<'a> {
+    pub id: SharedString,
+    pub display_text: String,
+    pub placeholder: &'a str,
+    pub is_empty: bool,
+    pub focused: bool,
+    pub reduced_motion: bool,
+    pub multiline: bool,
+    pub height_px: f32,
+    pub text_size_px: f32,
+    pub theme: &'a ThemeTokens,
+}
+
+/// Shared single-line or multi-line rounded text input with `.cursor_text()`
+/// and blinking [`text_caret`].
+pub fn text_input_box(
+    props: TextInputBoxProps<'_>,
+    cx: &mut Context<RootView>,
+    on_focus: impl Fn(&mut RootView, &mut Context<RootView>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let caret_id = SharedString::from(format!("{}-caret", props.id));
+    let mut box_el = div()
+        .id(props.id)
+        .w_full()
+        .px(px(12.0))
+        .rounded(px(8.0))
+        .bg(props.theme.bg_surface)
+        .border_1()
+        .border_color(if props.focused {
+            props.theme.accent.into()
+        } else {
+            gpui::transparent_black()
+        })
+        .cursor_text()
+        .flex()
+        .gap(px(2.0))
+        .text_size(px(props.text_size_px))
+        .text_color(if props.is_empty {
+            props.theme.text_muted
+        } else {
+            props.theme.text_primary
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| {
+                on_focus(view, cx);
+            }),
+        );
+
+    box_el = if props.multiline {
+        box_el.min_h(px(props.height_px)).py(px(10.0)).items_start()
+    } else {
+        box_el.h(px(props.height_px)).items_center()
+    };
+
+    box_el
+        .when(props.focused && props.is_empty, |d| {
+            d.child(text_caret(caret_id.clone(), props.theme, props.reduced_motion))
+        })
+        .child(
+            div()
+                .when(!props.multiline, |d| d.truncate())
+                .child(if props.is_empty {
+                    props.placeholder.to_string()
+                } else {
+                    props.display_text
+                }),
+        )
+        .when(props.focused && !props.is_empty, |d| {
+            d.child(text_caret(caret_id, props.theme, props.reduced_motion))
+        })
+}
+
+/// Shared dimmed modal backdrop + elevated card container.
+pub fn modal_frame(
+    id_prefix: &str,
+    width_px: f32,
+    theme: &ThemeTokens,
+    on_close: impl Fn(&mut gpui::App) + 'static,
+    content: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
+) -> AnyElement {
+    let card = div()
+        .id(SharedString::from(format!("{id_prefix}-card")))
+        .w(px(width_px))
+        .max_w_full()
+        .p(px(24.0))
+        .rounded(px(16.0))
+        .bg(theme.bg_chrome)
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0.0, 0.0, 0.0, 0.55),
+            offset: gpui::point(px(0.0), px(16.0)),
+            blur_radius: px(40.0),
+            spread_radius: px(4.0),
+            inset: false,
+        }])
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    div()
+        .id(SharedString::from(format!("{id_prefix}-backdrop")))
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.65))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| on_close(cx))
+        .child(content(card))
+        .into_any_element()
+}

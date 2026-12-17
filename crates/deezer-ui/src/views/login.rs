@@ -10,7 +10,7 @@ use crate::icons::{FilledIcon, Icon};
 use crate::state::{AppStore, AuthErrorKind, Route};
 use crate::theme::ThemeTokens;
 use crate::views::RootView;
-use crate::views::components::{pill_button, text_caret};
+use crate::views::components::{TextInputBoxProps, pill_button, text_input_box};
 use crate::views::shell::ActiveInput;
 
 pub fn render_login(
@@ -52,8 +52,8 @@ pub fn render_login(
         AuthErrorKind::Other(msg) => Some((theme.danger, msg.as_str())),
     };
 
-    let arl_preview = if arl_input.is_empty() {
-        "Click here, paste your Deezer ARL cookie (Cmd/Ctrl+V), and press Enter...".to_string()
+    let arl_display = if arl_input.is_empty() {
+        String::new()
     } else if arl_input.len() > 16 {
         format!(
             "{}...{} ({} chars)",
@@ -129,44 +129,23 @@ pub fn render_login(
                             .child(msg.to_string()),
                     )
                 })
-                .child(
-                    div()
-                        .id("login-arl-box")
-                        .px(px(14.0))
-                        .py(px(11.0))
-                        .rounded(px(10.0))
-                        .bg(theme.bg_surface)
-                        .border_1()
-                        .border_color(if active_input == ActiveInput::Arl {
-                            theme.accent.into()
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .cursor_text()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .text_size(px(13.0))
-                        .text_color(if arl_input.is_empty() {
-                            theme.text_muted
-                        } else {
-                            theme.text_primary
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|view, _, _, cx| {
-                                view.set_active_input(ActiveInput::Arl, cx);
-                            }),
-                        )
-                        .children((active_input == ActiveInput::Arl && arl_input.is_empty()).then(
-                            || text_caret("caret-login-arl", theme, reduced_motion),
-                        ))
-                        .child(arl_preview)
-                        .children(
-                            (active_input == ActiveInput::Arl && !arl_input.is_empty())
-                                .then(|| text_caret("caret-login-arl", theme, reduced_motion)),
-                        ),
-                )
+                .child(text_input_box(
+                    TextInputBoxProps {
+                        id: "login-arl-box".into(),
+                        display_text: arl_display,
+                        placeholder:
+                            "Click here, paste your Deezer ARL cookie (Cmd/Ctrl+V), and press Enter...",
+                        is_empty: arl_input.is_empty(),
+                        focused: active_input == ActiveInput::Arl,
+                        reduced_motion,
+                        multiline: false,
+                        height_px: 40.0,
+                        text_size_px: 13.0,
+                        theme,
+                    },
+                    cx,
+                    |view, cx| view.set_active_input(ActiveInput::Arl, cx),
+                ))
                 .child(
                     div()
                         .flex()

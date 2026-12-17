@@ -1983,11 +1983,101 @@ impl DeezerClient {
         next_track_id: Option<&str>,
         context: &crate::models::PlayContext,
     ) -> Result<()> {
+        let now = crate::queue_sync::unix_now_secs();
+        let stream_id = crate::queue_sync::new_uuid_v4();
+        self.log_listen_start(
+            track_id,
+            format,
+            &stream_id,
+            now,
+            is_shuffle,
+            next_track_id,
+            context,
+        )
+        .await
+    }
+
+    /// Report the start of a track stream (`lt: 0`) with a caller-owned `stream_id`
+    /// and `started_at_unix` so subsequent [`log_listen_commit`](Self::log_listen_commit)
+    /// calls correlate to the same playback session.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn log_listen_start(
+        &self,
+        track_id: &str,
+        format: &MediaFormat,
+        stream_id: &str,
+        started_at_unix: u64,
+        is_shuffle: bool,
+        next_track_id: Option<&str>,
+        context: &crate::models::PlayContext,
+    ) -> Result<()> {
+        self.send_log_listen(
+            track_id,
+            format,
+            stream_id,
+            started_at_unix,
+            started_at_unix,
+            0,
+            0,
+            0,
+            is_shuffle,
+            next_track_id,
+            context,
+        )
+        .await
+    }
+
+    /// Commit listening duration (`lt` seconds) for an active `stream_id` so Deezer
+    /// records the play in `user.getHistory` and `me.recentlyPlayed`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn log_listen_commit(
+        &self,
+        track_id: &str,
+        format: &MediaFormat,
+        stream_id: &str,
+        started_at_unix: u64,
+        listened_secs: u64,
+        seek_count: u32,
+        pause_count: u32,
+        is_shuffle: bool,
+        next_track_id: Option<&str>,
+        context: &crate::models::PlayContext,
+    ) -> Result<()> {
+        let now = crate::queue_sync::unix_now_secs();
+        self.send_log_listen(
+            track_id,
+            format,
+            stream_id,
+            started_at_unix,
+            now.max(started_at_unix),
+            listened_secs.max(1),
+            seek_count,
+            pause_count,
+            is_shuffle,
+            next_track_id,
+            context,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_log_listen(
+        &self,
+        track_id: &str,
+        format: &MediaFormat,
+        stream_id: &str,
+        started_at_unix: u64,
+        timestamp_unix: u64,
+        lt_secs: u64,
+        seek_count: u32,
+        pause_count: u32,
+        is_shuffle: bool,
+        next_track_id: Option<&str>,
+        context: &crate::models::PlayContext,
+    ) -> Result<()> {
         if !self.is_logged_in() || track_id.trim().is_empty() {
             return Ok(());
         }
-        let now = crate::queue_sync::unix_now_secs();
-        let stream_id = crate::queue_sync::new_uuid_v4();
         let (ctx_type, ctx_id) = context.to_gw_ctxt(track_id);
         let mut body = json!({
             "params": {
@@ -1998,12 +2088,12 @@ impl DeezerClient {
                 },
                 "type": 0,
                 "stat": {
-                    "seek": 0,
-                    "pause": 0,
+                    "seek": seek_count,
+                    "pause": pause_count,
                     "sync": 0,
                     "next": true,
                 },
-                "lt": 1,
+                "lt": lt_secs,
                 "ctxt": {
                     "t": ctx_type,
                     "id": ctx_id,
@@ -2015,13 +2105,15 @@ impl DeezerClient {
                     "t": 0,
                 },
                 "ls": [],
-                "ts_listen": now,
-                "timestamp": now,
+                "ts_listen": started_at_unix,
+                "timestamp": timestamp_unix,
                 "is_shuffle": is_shuffle,
                 "stream_id": stream_id,
             }
         });
-        if let Some(next_id) = next_track_id.filter(|s| !s.trim().is_empty() && !s.starts_with("local:")) {
+        if let Some(next_id) =
+            next_track_id.filter(|s| !s.trim().is_empty() && !s.starts_with("local:"))
+        {
             body["next_media"] = json!({
                 "media": {
                     "id": next_id,

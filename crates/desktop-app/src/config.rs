@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(cfg.cloud_write_policy, "ask");
         assert!(cfg.library_auto_sync);
         assert_eq!(cfg.library_sync_interval_secs, 90);
-        assert!(!cfg.scrobble_listening_history);
+        assert!(cfg.scrobble_listening_history);
         assert_eq!(cfg.window_width, 1280.0);
         assert_eq!(cfg.window_height, 820.0);
     }
@@ -452,7 +452,7 @@ mod tests {
         settings.cloud_write_policy = CloudWritePolicy::ReadOnly;
         settings.library_auto_sync = false;
         settings.library_sync_interval_secs = 300;
-        settings.scrobble_listening_history = true;
+        settings.scrobble_listening_history = false;
         plat.save_settings(&settings).expect("save settings");
 
         let reloaded = plat.load_settings();
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(reloaded.cloud_write_policy, CloudWritePolicy::ReadOnly);
         assert!(!reloaded.library_auto_sync);
         assert_eq!(reloaded.library_sync_interval_secs, 300);
-        assert!(reloaded.scrobble_listening_history);
+        assert!(!reloaded.scrobble_listening_history);
 
         #[cfg(unix)]
         {

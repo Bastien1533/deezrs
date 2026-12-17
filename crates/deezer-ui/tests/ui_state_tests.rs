@@ -971,7 +971,7 @@ fn cloud_write_policy_safety_gate_matrix_and_destructive_confirm() {
     );
     assert!(model.settings.library_auto_sync);
     assert_eq!(model.settings.library_sync_interval_secs, 90);
-    assert!(!model.settings.scrobble_listening_history);
+    assert!(model.settings.scrobble_listening_history);
 
     let fav_action = CloudWriteAction::ToggleFavoriteTrack {
         track: Box::new(sample_track("42", "One More Time", 320_000)),

@@ -1343,6 +1343,24 @@ pub struct AppStore {
     last_cloud_heartbeat_at: Instant,
     pending_resume_seek_ms: Option<u64>,
     library_sync_inflight: Arc<AtomicBool>,
+    active_listen: Option<ActiveListenSession>,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveListenSession {
+    track_id: String,
+    format: MediaFormat,
+    stream_id: String,
+    started_at_unix: u64,
+    listened_ms: u64,
+    last_tick_pos_ms: u64,
+    committed_30s: bool,
+    committed_final: bool,
+    seek_count: u32,
+    pause_count: u32,
+    is_shuffle: bool,
+    next_track_id: Option<String>,
+    context: PlayContext,
 }
 
 impl AppStore {
@@ -1478,6 +1496,7 @@ impl AppStore {
             last_cloud_heartbeat_at: Instant::now(),
             pending_resume_seek_ms: initial_resume_seek_ms,
             library_sync_inflight: Arc::new(AtomicBool::new(false)),
+            active_listen: None,
         };
 
         store.start_audio_event_loop(cx);
@@ -1611,6 +1630,7 @@ impl AppStore {
                             let is_finished = finished_track_id.is_some();
                             let is_transitioned =
                                 matches!(ev, AudioEvent::PreloadedTransitioned { .. });
+                            store.on_listen_audio_event(&ev);
                             let next_track = store.model.apply_audio_event(ev);
                             if let Some(tid) = finished_track_id
                                 && let Some(srv) =
@@ -2911,6 +2931,8 @@ impl AppStore {
             self.dispatch_remote_cmd(cx, async move { rc.stop().await });
             return;
         }
+        self.commit_active_listen(5_000);
+        self.active_listen = None;
         self.play_seq.fetch_add(1, Ordering::AcqRel);
         self.player.stop();
         self.model.playback_state = PlaybackState::Stopped;
@@ -2996,6 +3018,10 @@ impl AppStore {
         }
         self.player.seek_ms(ms);
         self.model.position_ms = ms;
+        if let Some(ref mut sess) = self.active_listen {
+            sess.seek_count = sess.seek_count.saturating_add(1);
+            sess.last_tick_pos_ms = ms;
+        }
         self.sync_media_controls();
         self.sync_clock(cx);
         self.sync_connect_host(true);
@@ -3130,7 +3156,162 @@ impl AppStore {
         cx.notify();
     }
 
+    fn begin_listen_session(
+        &mut self,
+        track_id: String,
+        format: MediaFormat,
+        is_shuffle: bool,
+        next_track_id: Option<String>,
+        context: PlayContext,
+        initial_pos_ms: u64,
+    ) {
+        if track_id.trim().is_empty() || track_id.starts_with("local:") {
+            self.active_listen = None;
+            return;
+        }
+        let stream_id = deezer_core::new_uuid_v4();
+        let started_at_unix = deezer_core::queue_sync::unix_now_secs();
+        let sess = ActiveListenSession {
+            track_id: track_id.clone(),
+            format: format.clone(),
+            stream_id: stream_id.clone(),
+            started_at_unix,
+            listened_ms: 0,
+            last_tick_pos_ms: initial_pos_ms,
+            committed_30s: false,
+            committed_final: false,
+            seek_count: 0,
+            pause_count: 0,
+            is_shuffle,
+            next_track_id: next_track_id.clone(),
+            context: context.clone(),
+        };
+        self.active_listen = Some(sess);
+
+        if self.model.settings.scrobble_listening_history
+            && self.model.settings.cloud_write_policy != CloudWritePolicy::ReadOnly
+            && let Some(ref c) = self.client
+        {
+            let c_log = c.clone();
+            self.tokio.spawn(async move {
+                if let Err(err) = c_log
+                    .log_listen_start(
+                        &track_id,
+                        &format,
+                        &stream_id,
+                        started_at_unix,
+                        is_shuffle,
+                        next_track_id.as_deref(),
+                        &context,
+                    )
+                    .await
+                {
+                    tracing::warn!(error = %err, "log.listen start failed");
+                }
+            });
+        }
+    }
+
+    fn dispatch_listen_commit(&self, sess: &ActiveListenSession) {
+        if !self.model.settings.scrobble_listening_history
+            || self.model.settings.cloud_write_policy == CloudWritePolicy::ReadOnly
+        {
+            return;
+        }
+        let Some(ref c) = self.client else {
+            return;
+        };
+        let c_log = c.clone();
+        let track_id = sess.track_id.clone();
+        let format = sess.format.clone();
+        let stream_id = sess.stream_id.clone();
+        let started_at = sess.started_at_unix;
+        let listened_secs = (sess.listened_ms / 1000).max(1);
+        let seek_count = sess.seek_count;
+        let pause_count = sess.pause_count;
+        let is_shuffle = sess.is_shuffle;
+        let next_track_id = sess.next_track_id.clone();
+        let context = sess.context.clone();
+        self.tokio.spawn(async move {
+            if let Err(err) = c_log
+                .log_listen_commit(
+                    &track_id,
+                    &format,
+                    &stream_id,
+                    started_at,
+                    listened_secs,
+                    seek_count,
+                    pause_count,
+                    is_shuffle,
+                    next_track_id.as_deref(),
+                    &context,
+                )
+                .await
+            {
+                tracing::warn!(error = %err, track_id = %track_id, "log.listen commit failed");
+            }
+        });
+    }
+
+    fn commit_active_listen(&mut self, min_ms: u64) {
+        let Some(mut sess) = self.active_listen.clone() else {
+            return;
+        };
+        if sess.committed_final || sess.listened_ms < min_ms {
+            return;
+        }
+        sess.committed_final = true;
+        self.active_listen = Some(sess.clone());
+        self.dispatch_listen_commit(&sess);
+    }
+
+    fn on_listen_audio_event(&mut self, ev: &AudioEvent) {
+        match ev {
+            AudioEvent::PositionTick { position_ms, .. } => {
+                let mut milestone_sess: Option<ActiveListenSession> = None;
+                if let Some(ref mut sess) = self.active_listen {
+                    if self.model.playback_state == PlaybackState::Playing {
+                        let delta = position_ms.saturating_sub(sess.last_tick_pos_ms).min(1_500);
+                        sess.listened_ms = sess.listened_ms.saturating_add(delta);
+                        if sess.listened_ms >= 30_000 && !sess.committed_30s {
+                            sess.committed_30s = true;
+                            milestone_sess = Some(sess.clone());
+                        }
+                    }
+                    sess.last_tick_pos_ms = *position_ms;
+                }
+                if let Some(sess) = milestone_sess {
+                    self.dispatch_listen_commit(&sess);
+                }
+            }
+            AudioEvent::StateChanged(PlaybackState::Paused) => {
+                if let Some(ref mut sess) = self.active_listen {
+                    sess.pause_count = sess.pause_count.saturating_add(1);
+                }
+            }
+            AudioEvent::TrackFinished { .. } => {
+                self.commit_active_listen(5_000);
+                self.active_listen = None;
+            }
+            AudioEvent::PreloadedTransitioned { track_id } => {
+                self.commit_active_listen(5_000);
+                let fmt = self
+                    .model
+                    .current_format
+                    .clone()
+                    .unwrap_or(MediaFormat::Mp3_320);
+                let is_shuffle = self.model.queue.is_shuffled();
+                let next_tid = self.model.queue.peek_next().map(|t| t.id.clone());
+                let ctx = self.model.current_play_context.clone();
+                self.begin_listen_session(track_id.clone(), fmt, is_shuffle, next_tid, ctx, 0);
+            }
+            _ => {}
+        }
+    }
+
     fn start_track_stream(&mut self, track: Track, cx: &mut Context<Self>) {
+        self.commit_active_listen(5_000);
+        self.active_listen = None;
         let seq = self.play_seq.fetch_add(1, Ordering::AcqRel) + 1;
         let resume_seek_ms = self.pending_resume_seek_ms.take();
         self.model.playback_state = PlaybackState::Loading;
@@ -3153,21 +3334,11 @@ impl AppStore {
         let is_shuffle = self.model.queue.is_shuffled();
         let play_ctx = self.model.current_play_context.clone();
         let dur_ms = track.duration_ms;
-        let report_listen = self.model.settings.scrobble_listening_history
-            && self.model.settings.cloud_write_policy != CloudWritePolicy::ReadOnly
-            && !tid.starts_with("local:");
         let handle = self.tokio.clone();
 
         cx.spawn(async move |this, cx| {
             let resolved = handle
                 .spawn(async move {
-                    if report_listen && let Some(ref c) = client {
-                        let c_log = c.clone();
-                        let tid_log = tid.clone();
-                        tokio::spawn(async move {
-                            let _ = c_log.log_listen_next_media(&tid_log).await;
-                        });
-                    }
                     let opts = PrepareStreamOptions {
                         quality: Some(quality),
                         bitrate_fallback,
@@ -3175,36 +3346,13 @@ impl AppStore {
                         allow_preview_fallback: true,
                         isrc_hint: None,
                     };
-                    let res = if let Some(ref c) = client {
+                    if let Some(ref c) = client {
                         c.prepare_stream_cached(&tid, cache.as_ref(), &opts).await
                     } else if let Ok(c) = DeezerClient::new("") {
                         c.prepare_stream_cached(&tid, cache.as_ref(), &opts).await
                     } else {
                         Err(DeezerError::NotLoggedIn)
-                    };
-                    if report_listen
-                        && let Ok(ref plan) = res
-                        && !plan.preview
-                        && let Some(ref c) = client
-                    {
-                        let c_log = c.clone();
-                        let tid_log = tid.clone();
-                        let fmt_log = plan.format.clone();
-                        let next_log = next_tid.clone();
-                        let ctx_log = play_ctx.clone();
-                        tokio::spawn(async move {
-                            let _ = c_log
-                                .log_listen_stream(
-                                    &tid_log,
-                                    &fmt_log,
-                                    is_shuffle,
-                                    next_log.as_deref(),
-                                    &ctx_log,
-                                )
-                                .await;
-                        });
                     }
-                    res
                 })
                 .await;
 
@@ -3219,9 +3367,11 @@ impl AppStore {
                 match resolved {
                     Ok(Ok(plan)) => {
                         let effective_dur = if plan.preview { 30_000 } else { dur_ms };
+                        let fmt_for_listen = plan.format.clone();
+                        let is_preview = plan.preview;
                         store.model.duration_ms = effective_dur;
                         store.model.current_format = Some(plan.format.clone());
-                        if plan.preview {
+                        if is_preview {
                             store.model.status_banner = Some(
                                 "Playing 30s preview (sign in with ARL for full MP3 320 / FLAC)"
                                     .to_string(),
@@ -3241,6 +3391,16 @@ impl AppStore {
                                 player.seek_ms(seek_ms);
                                 store.model.position_ms = seek_ms;
                                 store.sync_clock(cx);
+                            }
+                            if !is_preview {
+                                store.begin_listen_session(
+                                    track.id.clone(),
+                                    fmt_for_listen,
+                                    is_shuffle,
+                                    next_tid.clone(),
+                                    play_ctx.clone(),
+                                    resume_seek_ms.unwrap_or(0),
+                                );
                             }
                             store.preload_next_track(cx);
                         }

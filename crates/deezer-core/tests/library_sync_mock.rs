@@ -31,6 +31,7 @@ struct MockLibState {
     fail_gw_albums: Mutex<bool>,
     empty_gw_history: Mutex<bool>,
     empty_dynamic_home: Mutex<bool>,
+    log_listens: Mutex<Vec<Value>>,
 }
 
 struct HttpReq {
@@ -614,6 +615,10 @@ fn dispatch(st: &MockLibState, req: &HttpReq) -> (Option<&'static str>, Value) {
                 .collect();
             (None, json!({ "error": [], "results": { "data": rows } }))
         }
+        "log.listen" => {
+            st.log_listens.lock().unwrap().push(body);
+            (None, json!({ "error": [], "results": true }))
+        }
         "playlist.updateOrder" => {
             let pos_ok = body.get("position").and_then(Value::as_str) == Some("0");
             let order = body.get("order").and_then(Value::as_array);
@@ -1182,4 +1187,63 @@ fn parse_explore_html_extracts_channels_spotlight_and_genre_grid() {
         }
         other => panic!("expected genre channel, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn log_listen_start_and_commit_share_stream_id_and_report_duration() {
+    let st = Arc::new(MockLibState::default());
+    let base = start_mock_lib_server(Arc::clone(&st)).await;
+    let client = client_for(&base);
+    client.login().await.expect("login");
+
+    let ctx = PlayContext::Playlist("998877".to_string());
+    client
+        .log_listen_start(
+            "445566",
+            &deezer_core::MediaFormat::Mp3_320,
+            "stream-uuid-123",
+            1_700_000_000,
+            true,
+            Some("445567"),
+            &ctx,
+        )
+        .await
+        .expect("log_listen_start");
+
+    client
+        .log_listen_commit(
+            "445566",
+            &deezer_core::MediaFormat::Mp3_320,
+            "stream-uuid-123",
+            1_700_000_000,
+            34,
+            2,
+            1,
+            true,
+            Some("445567"),
+            &ctx,
+        )
+        .await
+        .expect("log_listen_commit");
+
+    let calls = st.log_listens.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+
+    let start_p = &calls[0]["params"];
+    assert_eq!(start_p["stream_id"], "stream-uuid-123");
+    assert_eq!(start_p["lt"], 0);
+    assert_eq!(start_p["ts_listen"], 1_700_000_000);
+    assert_eq!(start_p["ctxt"]["t"], "playlist_page");
+    assert_eq!(start_p["ctxt"]["id"], "998877");
+    assert_eq!(calls[0]["next_media"]["media"]["id"], "445567");
+
+    let commit_p = &calls[1]["params"];
+    assert_eq!(commit_p["stream_id"], "stream-uuid-123");
+    assert_eq!(commit_p["lt"], 34);
+    assert_eq!(commit_p["ts_listen"], 1_700_000_000);
+    assert!(commit_p["timestamp"].as_u64().unwrap() >= 1_700_000_000);
+    assert_eq!(commit_p["stat"]["seek"], 2);
+    assert_eq!(commit_p["stat"]["pause"], 1);
+    assert_eq!(commit_p["ctxt"]["t"], "playlist_page");
+    assert_eq!(commit_p["ctxt"]["id"], "998877");
 }

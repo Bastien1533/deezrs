@@ -132,7 +132,7 @@ impl Default for UiSettings {
             cloud_write_policy: CloudWritePolicy::AskEveryTime,
             library_auto_sync: true,
             library_sync_interval_secs: 90,
-            scrobble_listening_history: false,
+            scrobble_listening_history: true,
         }
     }
 }

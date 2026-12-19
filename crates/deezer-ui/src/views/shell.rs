@@ -564,6 +564,13 @@ impl Render for RootView {
                     reduced_motion,
                 ));
             }
+            OverlayState::ProfileMenu => {
+                shell = shell.child(animate_overlay(
+                    "ov-profile-menu",
+                    render_profile_menu(&theme, &store, cx),
+                    reduced_motion,
+                ));
+            }
             OverlayState::TrackContextMenu(track) => {
                 shell = shell.child(animate_overlay(
                     "ov-ctx",
@@ -1358,11 +1365,21 @@ fn render_top_header(
     let store_clear = store.clone();
     let store_submit = store.clone();
     let store_settings = store.clone();
+    let store_profile_menu = store.clone();
     let store_dl = store.clone();
     let q_clone = search_query.to_string();
 
     let search_focused = active_input == ActiveInput::Search;
-    let reduced_motion = store.read(cx).model.settings.reduced_motion;
+    let (reduced_motion, logged_in, account_pic, profile_menu_open, profile_switching) = {
+        let s = store.read(cx);
+        (
+            s.model.settings.reduced_motion,
+            s.model.account.logged_in,
+            s.model.account.picture_url(120),
+            matches!(s.model.overlay, OverlayState::ProfileMenu),
+            s.model.profile_switching,
+        )
+    };
 
     div()
         .h(px(56.0))
@@ -1503,6 +1520,7 @@ fn render_top_header(
                     d.child(quality_badge(theme, "HiFi", true))
                 })
                 .when(!matches!(bp, Breakpoint::Compact), |d| {
+                    let s_set = store_settings.clone();
                     d.child(
                         icon_button("top-dl-btn", IconName::Download, 30.0, false, theme)
                             .on_mouse_down(
@@ -1512,23 +1530,93 @@ fn render_top_header(
                                 },
                             ),
                     )
+                    .child(
+                        icon_button("top-settings-btn", IconName::Settings, 30.0, false, theme)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                move |_, _, cx| {
+                                    s_set.update(cx, |s, cx| s.navigate(Route::Settings, cx));
+                                },
+                            ),
+                    )
                 })
-                .child(
+                .child(if logged_in {
+                    let label = if profile_switching {
+                        "Switching...".to_string()
+                    } else if account_name.is_empty() {
+                        "Profile".to_string()
+                    } else {
+                        account_name.to_string()
+                    };
+                    div()
+                        .id("top-profile-menu-btn")
+                        .h(px(30.0))
+                        .pl(px(6.0))
+                        .pr(px(10.0))
+                        .rounded(px(999.0))
+                        .bg(if profile_menu_open {
+                            theme.bg_hover
+                        } else {
+                            theme.bg_surface
+                        })
+                        .hover(|s| s.bg(theme.bg_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            store_profile_menu.update(cx, |s, cx| s.toggle_profile_menu(cx));
+                        })
+                        .child(if account_pic.is_empty() {
+                            div()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(10.0))
+                                .bg(theme.bg_hover)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::User)
+                                        .with_size(px(12.0))
+                                        .color(theme.text_secondary),
+                                )
+                                .into_any_element()
+                        } else {
+                            cover_box(&account_pic, 20.0, 10.0, account_name, theme, store, cx)
+                        })
+                        .child(
+                            div()
+                                .max_w(px(120.0))
+                                .truncate()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text_primary)
+                                .child(label),
+                        )
+                        .child(
+                            Icon::new(if profile_menu_open {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .with_size(px(13.0))
+                            .color(theme.text_muted),
+                        )
+                        .into_any_element()
+                } else {
                     pill_button_icon(
                         "top-profile-settings",
                         IconName::Settings,
-                        if account_name.is_empty() {
-                            "Settings".to_string()
-                        } else {
-                            account_name.to_string()
-                        },
+                        "Settings",
                         false,
                         theme,
                     )
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         store_settings.update(cx, |s, cx| s.navigate(Route::Settings, cx));
-                    }),
-                ),
+                    })
+                    .into_any_element()
+                }),
         )
         .into_any_element()
 }
@@ -1691,6 +1779,314 @@ fn render_recent_searches_dropdown(
                 })
                 .child(q.clone())
         }))
+        .into_any_element()
+}
+
+fn render_profile_menu(
+    theme: &ThemeTokens,
+    store: &Entity<AppStore>,
+    cx: &mut Context<RootView>,
+) -> AnyElement {
+    let (account, profiles, profiles_loading, profile_switching) = {
+        let s = store.read(cx);
+        (
+            s.model.account.clone(),
+            s.model.profiles.clone(),
+            s.model.profiles_loading,
+            s.model.profile_switching,
+        )
+    };
+
+    let s_bg = store.clone();
+    let s_refresh = store.clone();
+    let s_settings = store.clone();
+    let s_logout = store.clone();
+    let acct_pic = account.picture_url(120);
+    let plan_label = if account.can_hifi {
+        "HiFi / Lossless"
+    } else if account.premium {
+        "Premium"
+    } else {
+        "Standard"
+    };
+
+    let mut card = div()
+        .id("profile-menu-card")
+        .absolute()
+        .top(px(52.0))
+        .right(px(20.0))
+        .w(px(272.0))
+        .p(px(12.0))
+        .rounded(px(12.0))
+        .bg(theme.bg_surface)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0.0, 0.0, 0.0, 0.35),
+            offset: gpui::point(px(0.0), px(8.0)),
+            blur_radius: px(24.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        // Active profile header
+        .child(
+            div()
+                .px(px(6.0))
+                .py(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(if acct_pic.is_empty() {
+                    div()
+                        .w(px(34.0))
+                        .h(px(34.0))
+                        .flex_none()
+                        .rounded(px(17.0))
+                        .bg(theme.bg_hover)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::User)
+                                .with_size(px(16.0))
+                                .color(theme.text_secondary),
+                        )
+                        .into_any_element()
+                } else {
+                    cover_box(&acct_pic, 34.0, 17.0, &account.name, theme, store, cx)
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .child(account.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(plan_label),
+                        ),
+                ),
+        );
+
+    if profiles.len() > 1 || profiles_loading || account.family_enabled {
+        let mut prof_section = div()
+            .pt(px(8.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .px(px(6.0))
+                    .pb(px(2.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .child(if profile_switching {
+                                "Switching profile..."
+                            } else if profiles_loading && profiles.is_empty() {
+                                "Loading profiles..."
+                            } else {
+                                "Switch profile"
+                            }),
+                    )
+                    .child(
+                        icon_button(
+                            "profile-menu-refresh",
+                            IconName::RefreshCw,
+                            22.0,
+                            false,
+                            theme,
+                        )
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            s_refresh.update(cx, |s, cx| s.load_profiles(cx));
+                        }),
+                    ),
+            );
+
+        for p in &profiles {
+            let is_cur = p.current || p.user_id == account.user_id;
+            let uid = p.user_id.clone();
+            let pic_url = p.picture_url(120);
+            let s_sw = store.clone();
+            let badge = if p.is_admin {
+                Some("Admin")
+            } else if p.is_kid {
+                Some("Kids")
+            } else {
+                None
+            };
+            prof_section = prof_section.child(
+                div()
+                    .id(SharedString::from(format!("pm-prof-{}", p.user_id)))
+                    .px(px(8.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .bg(if is_cur {
+                        theme.bg_hover
+                    } else {
+                        gpui::transparent_black().into()
+                    })
+                    .hover(|s| s.bg(theme.bg_hover))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        s_sw.update(cx, |s, cx| s.switch_profile(uid.clone(), cx));
+                    })
+                    .child(if pic_url.is_empty() {
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .flex_none()
+                            .rounded(px(13.0))
+                            .bg(theme.bg_canvas)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::User)
+                                    .with_size(px(13.0))
+                                    .color(theme.text_secondary),
+                            )
+                            .into_any_element()
+                    } else {
+                        cover_box(&pic_url, 26.0, 13.0, &p.name, theme, store, cx)
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(13.0))
+                            .font_weight(if is_cur {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(theme.text_primary)
+                            .child(p.name.clone()),
+                    )
+                    .when_some(badge, |d, label| {
+                        d.child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(theme.bg_canvas)
+                                .text_size(px(10.0))
+                                .text_color(theme.text_muted)
+                                .child(label),
+                        )
+                    })
+                    .when(is_cur, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .with_size(px(14.0))
+                                .color(theme.accent),
+                        )
+                    }),
+            );
+        }
+
+        card = card.child(prof_section);
+    }
+
+    card = card.child(
+        div()
+            .pt(px(8.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .id("pm-open-settings")
+                    .px(px(8.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.bg_hover))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_primary)
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        s_settings.update(cx, |s, cx| {
+                            s.model.overlay = OverlayState::None;
+                            s.navigate(Route::Settings, cx);
+                        });
+                    })
+                    .child(
+                        Icon::new(IconName::Settings)
+                            .small()
+                            .color(theme.text_secondary),
+                    )
+                    .child("Settings"),
+            )
+            .child(
+                div()
+                    .id("pm-logout")
+                    .px(px(8.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.bg_hover))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.danger)
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        s_logout.update(cx, |s, cx| s.logout(cx));
+                    })
+                    .child("Log out"),
+            ),
+    );
+
+    div()
+        .id("profile-menu-backdrop")
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            s_bg.update(cx, |s, cx| {
+                s.model.overlay = OverlayState::None;
+                cx.notify();
+            });
+        })
+        .child(card)
         .into_any_element()
 }
 

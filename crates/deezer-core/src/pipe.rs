@@ -93,11 +93,21 @@ impl DeezerPipeQueueBackend {
         }
 
         let mut guard = self.jwt.lock().await;
-        if !force_refresh
-            && let (Some(tok), Some(exp)) = (&guard.token, guard.expires_at)
-            && Instant::now() + Duration::from_secs(JWT_REFRESH_MARGIN_SECS) < exp
-        {
-            return Ok(tok.clone());
+        if force_refresh {
+            self.client.clear_autolog_jwt();
+        } else {
+            if let (Some(tok), Some(exp)) = (&guard.token, guard.expires_at)
+                && Instant::now() + Duration::from_secs(JWT_REFRESH_MARGIN_SECS) < exp
+            {
+                return Ok(tok.clone());
+            }
+            if let Some((tok, exp)) = self.client.autolog_jwt()
+                && Instant::now() + Duration::from_secs(JWT_REFRESH_MARGIN_SECS) < exp
+            {
+                guard.token = Some(tok.clone());
+                guard.expires_at = Some(exp);
+                return Ok(tok);
+            }
         }
 
         let cookie = self.client.auth_cookie_header();

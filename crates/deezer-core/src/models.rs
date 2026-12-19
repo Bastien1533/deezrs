@@ -270,11 +270,28 @@ pub fn build_format_chain(
 pub struct Account {
     pub user_id: String,
     pub name: String,
+    #[serde(default)]
+    pub picture: String,
     pub offer: String,
     pub can_hq: bool,
     pub can_hifi: bool,
     pub premium: bool,
+    #[serde(default)]
+    pub family_enabled: bool,
     pub logged_in: bool,
+}
+
+impl Account {
+    /// Square avatar URL on Deezer's CDN, or empty string if no picture hash is set.
+    pub fn picture_url(&self, size: u32) -> String {
+        if self.picture.is_empty() {
+            return String::new();
+        }
+        format!(
+            "https://e-cdns-images.dzcdn.net/images/user/{}/{size}x{size}-000000-80-0-0.jpg",
+            self.picture
+        )
+    }
 }
 
 /// One member profile on a Deezer Family plan (`deezer.getChildAccounts`).

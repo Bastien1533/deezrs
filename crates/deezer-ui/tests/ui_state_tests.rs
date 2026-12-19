@@ -1087,3 +1087,49 @@ fn app_model_apply_library_snapshot_is_idempotent_and_tracks_changes() {
     let diff2 = model.apply_library_snapshot(snap);
     assert!(!diff2.any_changed());
 }
+
+#[test]
+fn app_model_reset_profile_session_clears_account_data_and_preserves_prefs() {
+    use std::sync::Arc;
+
+    use deezer_ui::ThemePreset;
+
+    let mut settings = UiSettings {
+        theme_preset: ThemePreset::RustLight,
+        stream_quality: AudioQuality::Flac,
+        cloud_queue_sync: true,
+        profile_id: Some("2002".into()),
+        ..UiSettings::default()
+    };
+    let _ = &mut settings;
+
+    let mut model = AppModel::new(settings, Route::Home);
+    model
+        .queue
+        .replace_all(vec![sample_track("1", "Track 1", 180_000)], 0);
+    model.favorites = Arc::new(vec![sample_track("1", "Track 1", 180_000)]);
+    model.favorite_ids.insert("1".into());
+    model.saved_album_ids.insert("alb1".into());
+    model.favorite_artist_ids.insert("art1".into());
+    model.flow_active = true;
+    model.flow_tracks.push(sample_track("2", "Flow", 200_000));
+    model.queue_sync_conflict_device = Some("Other Device".into());
+    model.queue_sync_conflict_track_count = 12;
+
+    model.reset_profile_session();
+
+    assert!(model.queue.is_empty());
+    assert!(model.favorites.is_empty());
+    assert!(model.favorite_ids.is_empty());
+    assert!(model.saved_album_ids.is_empty());
+    assert!(model.favorite_artist_ids.is_empty());
+    assert!(!model.flow_active);
+    assert!(model.flow_tracks.is_empty());
+    assert!(model.queue_sync_conflict_device.is_none());
+    assert_eq!(model.queue_sync_conflict_track_count, 0);
+
+    // Non-account app preferences stay intact across profile switch.
+    assert_eq!(model.settings.theme_preset, ThemePreset::RustLight);
+    assert_eq!(model.settings.stream_quality, AudioQuality::Flac);
+    assert!(model.settings.cloud_queue_sync);
+}

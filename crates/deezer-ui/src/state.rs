@@ -26,7 +26,7 @@ use deezer_core::live_ws::{LiveEvent, LiveWsHandle};
 use deezer_core::models::{
     Account, Album, ArtistInfo, ArtistPage, AudioQuality, Chart, DownloadQuality, HomeSection,
     Lyrics, MediaFormat, PlayContext, Playlist, PlaylistStatus, Podcast, PrepareStreamOptions,
-    RecentlyPlayedItem, SearchResults, SmartTracklist, Track,
+    Profile, RecentlyPlayedItem, SearchResults, SmartTracklist, Track,
 };
 use deezer_core::pipe::DeezerPipeQueueBackend;
 use deezer_core::queue::{PlayQueue, RepeatMode};
@@ -343,6 +343,7 @@ pub enum OverlayState {
     None,
     QueueOverlay(NowPlayingTab),
     SoundPopover,
+    ProfileMenu,
     RecentSearches,
     ConnectPicker,
     TrackContextMenu(Box<Track>),
@@ -579,6 +580,9 @@ impl Default for PlaybackClock {
 pub struct AppModel {
     pub nav: NavHistory,
     pub account: Account,
+    pub profiles: Vec<Profile>,
+    pub profiles_loading: bool,
+    pub profile_switching: bool,
     pub auth_loading: bool,
     pub auth_error: AuthErrorKind,
 
@@ -707,6 +711,9 @@ impl AppModel {
         Self {
             nav: NavHistory::new(initial_route),
             account: Account::default(),
+            profiles: Vec::new(),
+            profiles_loading: false,
+            profile_switching: false,
             auth_loading: false,
             auth_error: AuthErrorKind::None,
             queue,
@@ -805,6 +812,56 @@ impl AppModel {
             channel_page: None,
             channel_loading: false,
         }
+    }
+
+    /// Clear all profile-scoped session caches (queue, sync state, library, home
+    /// dashboard, detail views) while preserving device/app preferences.
+    pub fn reset_profile_session(&mut self) {
+        self.queue.clear();
+        self.playback_state = PlaybackState::Stopped;
+        self.position_ms = 0;
+        self.duration_ms = 0;
+        self.current_format = None;
+        self.current_source_label = "Queue".to_string();
+        self.current_lyrics = None;
+
+        self.queue_sync.reset_session();
+        if !self.settings.cloud_queue_sync {
+            self.queue_sync.set_status(QueueSyncStatus::Disabled);
+        }
+        self.queue_sync_conflict_device = None;
+        self.queue_sync_conflict_track_count = 0;
+
+        self.favorites = Arc::new(Vec::new());
+        self.favorite_ids.clear();
+        self.user_playlists = Arc::new(Vec::new());
+        self.saved_albums = Arc::new(Vec::new());
+        self.saved_album_ids.clear();
+        self.saved_artists = Arc::new(Vec::new());
+        self.favorite_artist_ids.clear();
+        self.podcasts.clear();
+        self.pending_cloud_write = None;
+        self.library_sync_status = LibrarySyncStatus::Idle;
+
+        self.flow_tracks.clear();
+        self.flow_active = false;
+        self.flow_refetching = false;
+        self.flow_config_id = None;
+        self.mixes_inspired_by.clear();
+        self.mixes_refreshing = false;
+        self.mixes_refresh_offset = 0;
+        self.home_sections.clear();
+        self.recently_played.clear();
+        self.current_play_context = PlayContext::Unknown;
+
+        self.detail_album = None;
+        self.detail_playlist = None;
+        self.detail_smart_tracklist = None;
+        self.detail_artist = None;
+        self.detail_filter.clear();
+        self.detail_loading = false;
+        self.carousel_offset_recent = 0;
+        self.carousel_offset_charts = 0;
     }
 
     /// True while audio is actively playing or loading a stream.
@@ -2007,6 +2064,8 @@ impl AppStore {
                             store.model.nav.reset_to(Route::Home);
                         }
                         store.load_dashboard(cx);
+                        store.load_profiles(cx);
+                        store.sync_connect_host(true);
                         if store.model.settings.cloud_queue_sync {
                             store.start_live_ws(cx);
                             store.pull_cloud_queue_once(false, cx);
@@ -2035,38 +2094,169 @@ impl AppStore {
         self.client = None;
         self.pipe_backend = None;
         self.downloader = None;
-        self.model.queue_sync.reset_session();
-        if !self.model.settings.cloud_queue_sync {
-            self.model.queue_sync.set_status(QueueSyncStatus::Disabled);
-        }
-        self.model.queue_sync_conflict_device = None;
-        self.model.queue_sync_conflict_track_count = 0;
+        self.active_listen = None;
+        self.queue_sync_pending_push = false;
+        self.queue_sync_pending_takeover = false;
+        self.queue_sync_pending_announce = false;
+        self.pending_resume_seek_ms = None;
+        self.queue_sync_push_seq.fetch_add(1, Ordering::Relaxed);
+        self.model.reset_profile_session();
         self.model.account = Account::default();
+        self.model.profiles.clear();
+        self.model.profiles_loading = false;
+        self.model.profile_switching = false;
         self.model.settings.arl = None;
+        self.model.settings.profile_id = None;
         self.model.arl_input.clear();
-        self.model.favorites = Arc::new(Vec::new());
-        self.model.favorite_ids.clear();
-        self.model.user_playlists = Arc::new(Vec::new());
-        self.model.saved_albums = Arc::new(Vec::new());
-        self.model.saved_album_ids.clear();
-        self.model.saved_artists = Arc::new(Vec::new());
-        self.model.favorite_artist_ids.clear();
-        self.model.pending_cloud_write = None;
-        self.model.library_sync_status = LibrarySyncStatus::Idle;
-        self.model.flow_tracks.clear();
-        self.model.flow_active = false;
-        self.model.flow_refetching = false;
-        self.model.flow_config_id = None;
-        self.model.mixes_inspired_by.clear();
-        self.model.mixes_refreshing = false;
-        self.model.mixes_refresh_offset = 0;
-        self.model.home_sections.clear();
-        self.model.recently_played.clear();
-        self.model.current_play_context = PlayContext::Unknown;
         self.model.auth_error = AuthErrorKind::None;
+        self.model.overlay = OverlayState::None;
         self.model.nav.reset_to(Route::Login);
         self.persist_settings();
+        self.sync_connect_host(true);
         cx.notify();
+    }
+
+    /// Toggle the top-bar profile popover and refresh Family profiles when opening.
+    pub fn toggle_profile_menu(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.model.overlay, OverlayState::ProfileMenu) {
+            self.model.overlay = OverlayState::None;
+            cx.notify();
+            return;
+        }
+        self.model.overlay = OverlayState::ProfileMenu;
+        if self.model.account.logged_in
+            && self.model.profiles.is_empty()
+            && !self.model.profiles_loading
+        {
+            self.load_profiles(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Fetch switchable Family profiles (`deezer.getChildAccounts`).
+    pub fn load_profiles(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.model.profiles_loading {
+            return;
+        }
+        self.model.profiles_loading = true;
+        cx.notify();
+
+        let handle = self.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle.spawn(async move { client.profiles().await }).await;
+            let _ = this.update(cx, |store, cx| {
+                store.model.profiles_loading = false;
+                if let Ok(Ok(profiles)) = res {
+                    store.model.profiles = profiles;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Switch the live Deezer session to another Family sub-profile (or Admin),
+    /// resetting all profile-scoped caches, Pipe JWT, WebSocket, and queue sync.
+    pub fn switch_profile(&mut self, target_user_id: String, cx: &mut Context<Self>) {
+        let target = target_user_id.trim().to_string();
+        if target.is_empty()
+            || self.model.profile_switching
+            || self.model.account.user_id == target
+        {
+            if matches!(self.model.overlay, OverlayState::ProfileMenu) {
+                self.model.overlay = OverlayState::None;
+                cx.notify();
+            }
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+
+        if matches!(self.model.overlay, OverlayState::ProfileMenu) {
+            self.model.overlay = OverlayState::None;
+        }
+        self.model.profile_switching = true;
+        self.model.status_banner = Some("Switching profile...".into());
+
+        // Stop playback, live WS, and pending sync/listen jobs before switching
+        // so nothing from the old profile bleeds into the target profile.
+        self.stop(cx);
+        self.stop_live_ws();
+        self.active_listen = None;
+        self.queue_sync_pending_push = false;
+        self.queue_sync_pending_takeover = false;
+        self.queue_sync_pending_announce = false;
+        self.pending_resume_seek_ms = None;
+        self.queue_sync_push_seq.fetch_add(1, Ordering::Relaxed);
+        cx.notify();
+
+        let handle = self.tokio.clone();
+        let c_clone = client.clone();
+        let target_for_task = target.clone();
+        cx.spawn(async move |this, cx| {
+            let res = handle
+                .spawn(async move { c_clone.switch_profile(Some(&target_for_task)).await })
+                .await;
+            let _ = this.update(cx, |store, cx| {
+                store.model.profile_switching = false;
+                match res {
+                    Ok(Ok(acc)) => {
+                        let new_uid = acc.user_id.clone();
+                        let new_name = acc.name.clone();
+                        store.model.reset_profile_session();
+                        store.model.account = acc;
+                        store.model.settings.profile_id = Some(new_uid.clone());
+                        for p in &mut store.model.profiles {
+                            p.current = p.user_id == new_uid;
+                        }
+                        store.pipe_backend = Some(Arc::new(client.pipe_queue_backend()));
+                        store.rebuild_downloader(cx);
+                        store.persist_settings();
+                        store.sync_connect_host(true);
+                        store.sync_media_controls();
+                        store.sync_clock(cx);
+
+                        if matches!(
+                            store.model.nav.current(),
+                            Route::Login
+                                | Route::PlaylistDetail(_)
+                                | Route::SmartTracklistDetail(_)
+                                | Route::FavouriteTracks
+                        ) {
+                            store.model.nav.reset_to(Route::Home);
+                        }
+
+                        store.model.status_banner = Some(format!("Switched to {new_name}"));
+                        store.load_dashboard(cx);
+                        store.load_profiles(cx);
+                        if store.model.settings.cloud_queue_sync {
+                            store.start_live_ws(cx);
+                            store.pull_cloud_queue_once(false, cx);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        store.model.status_banner = Some(format!("Profile switch failed: {err}"));
+                        if store.model.settings.cloud_queue_sync {
+                            store.start_live_ws(cx);
+                        }
+                    }
+                    Err(join_err) => {
+                        store.model.status_banner =
+                            Some(format!("Profile switch failed: {join_err}"));
+                        if store.model.settings.cloud_queue_sync {
+                            store.start_live_ws(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn load_dashboard(&mut self, cx: &mut Context<Self>) {

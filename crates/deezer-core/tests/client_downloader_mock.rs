@@ -371,6 +371,185 @@ async fn gw_stale_token_auto_relogin_and_family_profile_switch() {
     assert_eq!(client.user_id(), "9002", "re-login kept Family profile");
 }
 
+#[tokio::test]
+async fn family_profiles_list_and_autolog_pipe_jwt_scoping() {
+    let auth_cookies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let auth_cookies_srv = auth_cookies.clone();
+
+    let base = spawn_mock_server(move |req| {
+        let cookie = req.headers.get("cookie").cloned().unwrap_or_default();
+
+        if req.target.contains("method=deezer.getUserData") {
+            if cookie.contains("arl=arl_sub_2002") || cookie.contains("sid=sid-sub") {
+                return MockResponse::json(json!({
+                    "error": [],
+                    "results": {
+                        "SESSION_ID": "sid-root",
+                        "checkForm": "tok-sub",
+                        "USER_TOKEN": "utok-sub",
+                        "USER": {
+                            "USER_ID": 2002u64,
+                            "BLOG_NAME": "Sub Profile",
+                            "USER_PICTURE": "aabbccddeeff00112233445566778899",
+                            "MULTI_ACCOUNT": { "ENABLED": true, "ACTIVE": true },
+                            "OPTIONS": { "license_token": "lic-sub", "web_hq": true, "web_lossless": true }
+                        }
+                    }
+                }));
+            }
+            return MockResponse::json(json!({
+                "error": [],
+                "results": {
+                    "SESSION_ID": "sid-root",
+                    "checkForm": "tok-admin",
+                    "USER_TOKEN": "utok-admin",
+                    "USER": {
+                        "USER_ID": 1001,
+                        "BLOG_NAME": "Admin",
+                        "USER_PICTURE": "",
+                        "MULTI_ACCOUNT": { "ENABLED": true, "ACTIVE": true },
+                        "OPTIONS": { "license_token": "lic-admin", "web_hq": true, "web_lossless": true }
+                    }
+                }
+            }));
+        }
+
+        if req.target.contains("method=deezer.getChildAccounts") {
+            return MockResponse::json(json!({
+                "error": [],
+                "results": [
+                    {
+                        "USER_ID": "1001",
+                        "USER_PICTURE": "",
+                        "BLOG_NAME": "Admin",
+                        "IS_KID": false,
+                        "PARENT_ID": null,
+                        "EXTRA_FAMILY": { "IS_LOGGABLE_AS": true, "CAPTION": "Admin" }
+                    },
+                    {
+                        "USER_ID": "2002",
+                        "USER_PICTURE": "aabbccddeeff00112233445566778899",
+                        "BLOG_NAME": "Sub Profile",
+                        "IS_KID": false,
+                        "PARENT_ID": 1001,
+                        "EXTRA_FAMILY": { "IS_LOGGABLE_AS": true, "CAPTION": "" }
+                    },
+                    {
+                        "USER_ID": "5555",
+                        "USER_PICTURE": "",
+                        "BLOG_NAME": "Kid",
+                        "IS_KID": true,
+                        "PARENT_ID": 1001,
+                        "EXTRA_FAMILY": { "IS_LOGGABLE_AS": true, "CAPTION": "" }
+                    },
+                    {
+                        "USER_ID": "9999",
+                        "USER_PICTURE": "",
+                        "BLOG_NAME": "Independent",
+                        "IS_KID": false,
+                        "PARENT_ID": 1001,
+                        "EXTRA_FAMILY": { "IS_LOGGABLE_AS": false, "CAPTION": "" }
+                    }
+                ]
+            }));
+        }
+
+        if req.target.contains("method=user.loginMulti") {
+            // Simulate PHP deleting the parent ARL cookie while switching the session.
+            return MockResponse::json(json!({ "error": [], "results": { "USER_ID": 2002u64 } }))
+                .with_header(
+                    "Set-Cookie",
+                    "arl=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/",
+                );
+        }
+
+        if req.target.contains("method=deezer.userAutolog") {
+            // Real Deezer reverts to parent if the parent's root ARL is still sent,
+            // and rejects `arl=deleted`!
+            assert!(
+                !cookie.contains("arl=arl_root") && !cookie.contains("arl=deleted"),
+                "deezer.userAutolog must not send parent arl_root or arl=deleted: {cookie}"
+            );
+            assert!(cookie.contains("sid=sid-root"));
+            return MockResponse::json(json!({
+                "error": [],
+                "results": {
+                    "sid": "sid-root",
+                    "user_id": 2002u64,
+                    "jwt": "jwt_from_autolog_sub",
+                    "arl": "arl_sub_2002"
+                }
+            }));
+        }
+
+        if req.target.starts_with("/auth") {
+            auth_cookies_srv.lock().unwrap().push(cookie.clone());
+            let jwt = if cookie.contains("arl=arl_sub_2002") {
+                "jwt_renewed_sub"
+            } else {
+                "jwt_renewed_admin"
+            };
+            return MockResponse::json(json!({ "jwt": jwt, "expires_in": 360 }));
+        }
+
+        MockResponse::status(404, "Not Found", Vec::new())
+    })
+    .await;
+
+    let mut ep = endpoints_for(&base);
+    ep.auth_url = format!("{base}/auth");
+    let client = Arc::new(DeezerClient::with_endpoints("arl_root", ep).unwrap());
+
+    let admin = client.login().await.expect("admin login");
+    assert_eq!(admin.user_id, "1001");
+    assert!(admin.family_enabled);
+    assert!(admin.picture_url(120).is_empty());
+
+    let profiles = client.profiles().await.expect("profiles");
+    assert_eq!(profiles.len(), 3, "non-loggable profile should be filtered out");
+    assert!(profiles[0].is_admin && profiles[0].current);
+    assert_eq!(profiles[1].user_id, "2002");
+    assert!(!profiles[1].picture_url(120).is_empty());
+    assert!(profiles[2].is_kid);
+
+    // Switch into sub-profile -> deezer.userAutolog seeds JWT & active_arl.
+    let sub = client
+        .switch_profile(Some("2002"))
+        .await
+        .expect("switch to sub");
+    assert_eq!(sub.user_id, "2002");
+    assert_eq!(sub.name, "Sub Profile");
+    assert!(sub.picture_url(120).contains("aabbccddeeff00112233445566778899"));
+
+    let pipe_sub = client.pipe_queue_backend();
+    assert_eq!(
+        pipe_sub.bearer_jwt(false).await.expect("seeded autolog jwt"),
+        "jwt_from_autolog_sub"
+    );
+    // Forced refresh hits /auth with the sub-profile's active_arl!
+    assert_eq!(
+        pipe_sub.bearer_jwt(true).await.expect("renewed sub jwt"),
+        "jwt_renewed_sub"
+    );
+
+    // Switching back to Admin uses the preserved root ARL (never overwritten).
+    let back = client
+        .switch_profile(Some("1001"))
+        .await
+        .expect("switch back to admin");
+    assert_eq!(back.user_id, "1001");
+    let pipe_admin = client.pipe_queue_backend();
+    assert_eq!(
+        pipe_admin.bearer_jwt(true).await.expect("renewed admin jwt"),
+        "jwt_renewed_admin"
+    );
+
+    let seen = auth_cookies.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].contains("arl=arl_sub_2002"));
+    assert!(seen[1].contains("arl=arl_root"));
+}
+
 // =============================================================================
 // 2. prepare_stream: MP3_320 default, FLAC_24, FALLBACK hops, ISRC, 5xx retry, Preview
 // =============================================================================

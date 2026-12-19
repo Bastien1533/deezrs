@@ -7,9 +7,9 @@
 //! resolution defaulting to `MP3_320` with `MP3_128`/`FLAC`/`FLAC_24`,
 //! `FALLBACK` hops, ISRC substitution, and 30-second preview fallback.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::header::{CONTENT_TYPE, COOKIE, SET_COOKIE, USER_AGENT};
 use serde::Deserialize;
@@ -74,10 +74,17 @@ struct Session {
     license_token: String,
     user_id: String,
     user_name: String,
+    user_picture: String,
     offer_name: String,
     loved_tracks_id: String,
     can_hq: bool,
     can_hifi: bool,
+    family_enabled: bool,
+    /// Transient profile-scoped ARL returned by `deezer.userAutolog` after a
+    /// `user.loginMulti` Family profile switch. Never replaces root `self.arl`.
+    active_arl: Option<String>,
+    /// Transient Pipe Bearer JWT returned by `deezer.userAutolog` after switch.
+    autolog_jwt: Option<(String, Instant)>,
 }
 
 /// Async Deezer client holding an ARL-authenticated session.
@@ -140,10 +147,29 @@ impl DeezerClient {
     }
 
     /// Current session Cookie header (`arl=...` plus `sid=...` when logged in).
-    /// Used internally by `DeezerPipeQueueBackend` to exchange ARL for a Pipe JWT.
+    /// Uses the switched profile's `active_arl` (from `deezer.userAutolog`) when set,
+    /// falling back to the root ARL.
     pub(crate) fn auth_cookie_header(&self) -> String {
-        let sid = self.session.read().expect("session lock poisoned").sid.clone();
-        self.session_cookie(&sid)
+        let s = self.session.read().expect("session lock poisoned");
+        let arl = s.active_arl.as_deref().unwrap_or(&self.arl);
+        Self::format_session_cookie(arl, &s.sid)
+    }
+
+    /// Profile-scoped Pipe JWT returned by `deezer.userAutolog` (if any).
+    pub(crate) fn autolog_jwt(&self) -> Option<(String, Instant)> {
+        self.session
+            .read()
+            .expect("session lock poisoned")
+            .autolog_jwt
+            .clone()
+    }
+
+    /// Drop any cached `deezer.userAutolog` JWT (e.g. after a 401 forces refresh).
+    pub(crate) fn clear_autolog_jwt(&self) {
+        self.session
+            .write()
+            .expect("session lock poisoned")
+            .autolog_jwt = None;
     }
 
     /// True if an ARL cookie token was provided to this client.
@@ -232,10 +258,12 @@ impl DeezerClient {
         Account {
             user_id: s.user_id.clone(),
             name: s.user_name.clone(),
+            picture: s.user_picture.clone(),
             offer: s.offer_name.clone(),
             can_hq: s.can_hq,
             can_hifi: s.can_hifi,
             premium: s.can_hq || s.can_hifi,
+            family_enabled: s.family_enabled,
             logged_in: !s.api_token.is_empty(),
         }
     }
@@ -274,8 +302,9 @@ impl DeezerClient {
     pub async fn login(&self) -> Result<Account> {
         let _guard = self.login_lock.lock().await;
 
-        let initial_cookie = format!("arl={}", self.arl);
-        let staged = self.fetch_session(&initial_cookie, "").await?;
+        let mut jar = BTreeMap::new();
+        jar.insert("arl".to_string(), self.arl.clone());
+        let staged = self.fetch_session_with_jar(&mut jar, "").await?;
 
         let want = self.profile_id();
         let Some(target_profile) = want else {
@@ -290,15 +319,14 @@ impl DeezerClient {
         let target_num: u64 = target_profile.parse().map_err(|_| {
             DeezerError::InvalidInput(format!("invalid profile id {target_profile:?}"))
         })?;
-        let cookie_with_sid = self.session_cookie(&staged.sid);
+        if !staged.sid.is_empty() {
+            jar.entry("sid".to_string())
+                .or_insert_with(|| staged.sid.clone());
+        }
+
         let body = json!({ "account_id": target_num });
         let resp_bytes = self
-            .gw_raw_with(
-                &staged.api_token,
-                &cookie_with_sid,
-                "user.loginMulti",
-                &body,
-            )
+            .gw_raw_with_jar(&staged.api_token, &mut jar, "user.loginMulti", &body)
             .await?;
 
         if let Some(gw_err) = extract_gw_error(&resp_bytes) {
@@ -309,8 +337,23 @@ impl DeezerClient {
             ));
         }
 
-        // Same `sid`, now bound to the chosen Family profile — reload identity + tokens.
-        let staged2 = self.fetch_session(&cookie_with_sid, &staged.sid).await?;
+        // If `user.loginMulti` did not replace `arl` in the cookie jar (or kept
+        // the parent's root `arl`), drop the parent `arl` before calling
+        // `deezer.userAutolog` / `deezer.getUserData` so Deezer does not
+        // re-authenticate as the parent profile.
+        if jar.get("arl").map(String::as_str) == Some(self.arl.as_str()) {
+            jar.remove("arl");
+        }
+
+        // Best-effort `deezer.userAutolog` to obtain a profile-scoped ARL and
+        // Pipe JWT (matching official Deezer Web's switch flow).
+        let autolog_jwt = self.fetch_autolog_with_jar(&staged.api_token, &mut jar).await;
+
+        let switched_sid = jar
+            .get("sid")
+            .cloned()
+            .unwrap_or_else(|| staged.sid.clone());
+        let mut staged2 = self.fetch_session_with_jar(&mut jar, &switched_sid).await?;
         if staged2.user_id != target_profile {
             let actual_uid = staged2.user_id.clone();
             return Err(self.handle_profile_unavailable(
@@ -319,6 +362,12 @@ impl DeezerClient {
                 format!("session still on user {actual_uid}"),
             ));
         }
+
+        staged2.active_arl = jar
+            .get("arl")
+            .filter(|a| a.as_str() != self.arl.as_str())
+            .cloned();
+        staged2.autolog_jwt = autolog_jwt.map(|tok| (tok, Instant::now() + Duration::from_secs(300)));
 
         self.commit_session(staged2);
         Ok(self.account())
@@ -391,28 +440,78 @@ impl DeezerClient {
         *self.session.write().expect("session lock poisoned") = s;
     }
 
-    fn session_cookie(&self, sid: &str) -> String {
+    fn format_session_cookie(arl: &str, sid: &str) -> String {
         if sid.is_empty() {
-            format!("arl={}", self.arl)
+            format!("arl={arl}")
         } else {
-            format!("arl={}; sid={sid}", self.arl)
+            format!("arl={arl}; sid={sid}")
         }
     }
 
     fn current_credentials(&self) -> (String, String, String) {
         let s = self.session.read().expect("session lock poisoned");
-        (
-            s.api_token.clone(),
-            s.license_token.clone(),
-            self.session_cookie(&s.sid),
-        )
+        let cookie = if let Some(ref active_arl) = s.active_arl {
+            Self::format_session_cookie(active_arl, &s.sid)
+        } else if self.profile_id().is_some() && !s.sid.is_empty() {
+            format!("sid={}", s.sid)
+        } else {
+            Self::format_session_cookie(&self.arl, &s.sid)
+        };
+        (s.api_token.clone(), s.license_token.clone(), cookie)
     }
 
-    async fn fetch_session(&self, cookie: &str, prev_sid: &str) -> Result<Session> {
+    async fn fetch_autolog_with_jar(
+        &self,
+        api_token: &str,
+        jar: &mut BTreeMap<String, String>,
+    ) -> Option<String> {
+        let Ok(bytes) = self
+            .gw_raw_with_jar(api_token, jar, "deezer.userAutolog", &json!({}))
+            .await
+        else {
+            return None;
+        };
+        if extract_gw_error(&bytes).is_some() {
+            return None;
+        }
+        let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+            return None;
+        };
+        let results = val.get("results").unwrap_or(&Value::Null);
+        if let Some(sid) = results
+            .get("sid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            jar.insert("sid".to_string(), sid.to_string());
+        }
+        if let Some(arl) = results
+            .get("arl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("deleted"))
+        {
+            jar.insert("arl".to_string(), arl.to_string());
+        }
+        results
+            .get("jwt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    }
+
+    async fn fetch_session_with_jar(
+        &self,
+        jar: &mut BTreeMap<String, String>,
+        prev_sid: &str,
+    ) -> Result<Session> {
         let url = format!(
             "{}?method=deezer.getUserData&input=3&api_version=1.0&api_token=",
             self.endpoints.gw_url
         );
+        let cookie = format_cookie_jar(jar);
 
         let resp = self
             .http
@@ -425,14 +524,15 @@ impl DeezerClient {
             .await
             .map_err(DeezerError::from_reqwest)?;
 
-        let mut sid = prev_sid.to_string();
         for header_val in resp.headers().get_all(SET_COOKIE) {
-            if let Ok(raw) = header_val.to_str()
-                && let Some(val) = parse_set_cookie_value(raw, "sid")
-            {
-                sid = val;
+            if let Ok(raw) = header_val.to_str() {
+                apply_set_cookie(jar, raw);
             }
         }
+        let mut sid = jar
+            .get("sid")
+            .cloned()
+            .unwrap_or_else(|| prev_sid.to_string());
 
         let status = resp.status();
         let body = resp.bytes().await.map_err(DeezerError::from_reqwest)?;
@@ -456,11 +556,27 @@ impl DeezerClient {
         }
 
         let results = val.get("results").unwrap_or(&Value::Null);
+        if sid.is_empty() {
+            let body_sid = value_to_string(results.get("SESSION_ID"));
+            if !body_sid.is_empty() {
+                sid = body_sid;
+            }
+        }
         let api_token = value_to_string(results.get("checkForm"));
         let user_token = value_to_string(results.get("USER_TOKEN"));
         let user = results.get("USER").unwrap_or(&Value::Null);
         let user_id = value_to_string(user.get("USER_ID"));
+        let user_picture = value_to_string(user.get("USER_PICTURE"));
         let loved_tracks_id = value_to_string(user.get("LOVEDTRACKS_ID"));
+        let multi_account = user.get("MULTI_ACCOUNT").unwrap_or(&Value::Null);
+        let family_enabled = multi_account
+            .get("ENABLED")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && multi_account
+                .get("ACTIVE")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
 
         if api_token.is_empty() || user_id.is_empty() || user_id == "0" {
             return Err(DeezerError::ArlExpired);
@@ -517,10 +633,14 @@ impl DeezerClient {
             license_token,
             user_id,
             user_name,
+            user_picture,
             offer_name,
             loved_tracks_id,
             can_hq,
             can_hifi,
+            family_enabled,
+            active_arl: None,
+            autolog_jwt: None,
         })
     }
 
@@ -551,6 +671,52 @@ impl DeezerClient {
             .send()
             .await
             .map_err(DeezerError::from_reqwest)?;
+
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(DeezerError::from_reqwest)?;
+        if !status.is_success() {
+            return Err(DeezerError::Http {
+                status: status.as_u16(),
+                detail: format!("gw {method} HTTP {}", status.as_u16()),
+            });
+        }
+        Ok(bytes.to_vec())
+    }
+
+    async fn gw_raw_with_jar(
+        &self,
+        api_token: &str,
+        jar: &mut BTreeMap<String, String>,
+        method: &str,
+        body: &Value,
+    ) -> Result<Vec<u8>> {
+        if api_token.is_empty() {
+            return Err(DeezerError::NotLoggedIn);
+        }
+        let encoded_tok: String = form_urlencoded::byte_serialize(api_token.as_bytes()).collect();
+        let url = format!(
+            "{}?method={method}&input=3&api_version=1.0&api_token={encoded_tok}",
+            self.endpoints.gw_url
+        );
+
+        let payload = serde_json::to_vec(body)?;
+        let cookie = format_cookie_jar(jar);
+        let resp = self
+            .http
+            .post(&url)
+            .header(COOKIE, cookie)
+            .header(CONTENT_TYPE, "application/json")
+            .header(USER_AGENT, DEFAULT_USER_AGENT)
+            .body(payload)
+            .send()
+            .await
+            .map_err(DeezerError::from_reqwest)?;
+
+        for header_val in resp.headers().get_all(SET_COOKIE) {
+            if let Ok(raw) = header_val.to_str() {
+                apply_set_cookie(jar, raw);
+            }
+        }
 
         let status = resp.status();
         let bytes = resp.bytes().await.map_err(DeezerError::from_reqwest)?;
@@ -2627,13 +2793,45 @@ fn extract_gw_error(body: &[u8]) -> Option<String> {
     }
 }
 
-fn parse_set_cookie_value(header: &str, wanted_name: &str) -> Option<String> {
-    let first_pair = header.split(';').next()?.trim();
-    let (name, value) = first_pair.split_once('=')?;
-    if name.trim().eq_ignore_ascii_case(wanted_name) {
-        Some(value.trim().to_string())
+fn format_cookie_jar(jar: &BTreeMap<String, String>) -> String {
+    jar.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn apply_set_cookie(jar: &mut BTreeMap<String, String>, header: &str) {
+    let mut parts = header.split(';');
+    let Some(first_pair) = parts.next().map(str::trim) else {
+        return;
+    };
+    let Some((raw_name, raw_value)) = first_pair.split_once('=') else {
+        return;
+    };
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let value = raw_value.trim();
+
+    let mut expired = value.is_empty() || value.eq_ignore_ascii_case("deleted");
+    for attr in parts {
+        let trimmed = attr.trim();
+        if let Some((ak, av)) = trimmed.split_once('=') {
+            let ak_low = ak.trim().to_ascii_lowercase();
+            let av_trim = av.trim();
+            if (ak_low == "max-age" && av_trim.parse::<i64>().map(|n| n <= 0).unwrap_or(false))
+                || (ak_low == "expires" && av_trim.contains("1970"))
+            {
+                expired = true;
+            }
+        }
+    }
+
+    if expired {
+        jar.remove(name);
     } else {
-        None
+        jar.insert(name.to_string(), value.to_string());
     }
 }
 

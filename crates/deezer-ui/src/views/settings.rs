@@ -6,11 +6,14 @@ use gpui::{
     ParentElement, SharedString, Styled, div, px,
 };
 
+use crate::icons::{Icon, IconName};
 use crate::platform::CloudWritePolicy;
 use crate::state::{AppStore, NowPlayingTab, Route};
 use crate::theme::{ThemePreset, ThemeTokens};
 use crate::views::RootView;
-use crate::views::components::{TextInputBoxProps, pill_button, text_input_box};
+use crate::views::components::{
+    TextInputBoxProps, cover_box, icon_button, pill_button, text_input_box,
+};
 use crate::views::shell::ActiveInput;
 
 pub fn render_settings(
@@ -21,6 +24,9 @@ pub fn render_settings(
 ) -> AnyElement {
     let (
         account,
+        profiles,
+        profiles_loading,
+        profile_switching,
         settings,
         devices,
         arl_input,
@@ -34,6 +40,9 @@ pub fn render_settings(
         let s = store.read(cx);
         (
             s.model.account.clone(),
+            s.model.profiles.clone(),
+            s.model.profiles_loading,
+            s.model.profile_switching,
             s.model.settings.clone(),
             s.model.audio_devices.clone(),
             s.model.arl_input.clone(),
@@ -63,10 +72,7 @@ pub fn render_settings(
     let store_dl_open = store.clone();
     let dl_dir = settings.download_dir.clone();
 
-    let account_card = section_card(
-        "Account & Authentication",
-        theme,
-        vec![
+    let mut account_rows: Vec<AnyElement> = vec![
             if account.logged_in {
                 let s_go_login = store.clone();
                 div()
@@ -140,6 +146,117 @@ pub fn render_settings(
                     .child("Guest / Offline mode — enter your Deezer ARL cookie below to unlock personal library & 320 kbps / FLAC streams.")
                     .into_any_element()
             },
+    ];
+    if account.logged_in && (profiles.len() > 1 || account.family_enabled || profiles_loading) {
+        let store_prof_refresh = store.clone();
+        account_rows.push(
+            div()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(theme.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_secondary)
+                                .child(if profile_switching {
+                                    "Family Profiles — switching..."
+                                } else if profiles_loading && profiles.is_empty() {
+                                    "Family Profiles — loading..."
+                                } else {
+                                    "Family Profiles"
+                                }),
+                        )
+                        .child(
+                            icon_button(
+                                "set-profiles-refresh",
+                                IconName::RefreshCw,
+                                24.0,
+                                false,
+                                theme,
+                            )
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                store_prof_refresh.update(cx, |s, cx| s.load_profiles(cx));
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .children(profiles.iter().map(|p| {
+                            let is_cur = p.current || p.user_id == account.user_id;
+                            let uid = p.user_id.clone();
+                            let pic_url = p.picture_url(120);
+                            let s_sw = store.clone();
+                            let suffix = if p.is_admin {
+                                " (Admin)"
+                            } else if p.is_kid {
+                                " (Kids)"
+                            } else {
+                                ""
+                            };
+                            div()
+                                .id(SharedString::from(format!("set-prof-{}", p.user_id)))
+                                .h(px(34.0))
+                                .pl(px(6.0))
+                                .pr(px(12.0))
+                                .rounded(px(999.0))
+                                .bg(if is_cur {
+                                    theme.accent
+                                } else {
+                                    theme.bg_hover
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    s_sw.update(cx, |s, cx| s.switch_profile(uid.clone(), cx));
+                                })
+                                .child(if pic_url.is_empty() {
+                                    div()
+                                        .w(px(22.0))
+                                        .h(px(22.0))
+                                        .rounded(px(11.0))
+                                        .bg(theme.bg_surface)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Icon::new(IconName::User)
+                                                .with_size(px(12.0))
+                                                .color(theme.text_secondary),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    cover_box(&pic_url, 22.0, 11.0, &p.name, theme, store, cx)
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(if is_cur {
+                                            theme.text_on_accent
+                                        } else {
+                                            theme.text_primary
+                                        })
+                                        .child(format!("{}{suffix}", p.name)),
+                                )
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
+    account_rows.push(
             div()
                 .flex()
                 .items_center()
@@ -179,8 +296,8 @@ pub fn render_settings(
                     }),
                 )
                 .into_any_element(),
-        ],
     );
+    let account_card = section_card("Account & Authentication", theme, account_rows);
 
     let stream_qualities = [
         (AudioQuality::Mp3_128, "MP3 128"),
